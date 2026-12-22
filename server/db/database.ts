@@ -3,6 +3,11 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 let dbInstance: DatabaseSync | null = null;
+let testSqliteMode = false;
+
+export function isTestSqliteMode(): boolean {
+  return testSqliteMode;
+}
 
 export function getDbPath(): string {
   return process.env.DB_PATH || path.resolve(process.cwd(), 'data', 'twiggy.db');
@@ -25,6 +30,7 @@ export function getDb(): DatabaseSync {
 }
 
 export function resetDbForTests(customPath = ':memory:'): DatabaseSync {
+  testSqliteMode = true;
   if (dbInstance) {
     try {
       dbInstance.close();

@@ -49,6 +49,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  exchangeFirebaseToken: (idToken: string, profile?: Record<string, unknown>) =>
+    apiFetch<{ user: UserProfile; token: string }>('/api/auth/firebase', null, {
+      method: 'POST',
+      body: JSON.stringify({ idToken, ...(profile ?? {}) }),
+    }),
+
   createEvalToken: (profile: { diet: string; allergens: string[]; city: string; budget: number }) =>
     apiFetch<{ token: string; user_id: string }>('/api/eval/token', null, {
       method: 'POST',
@@ -119,6 +125,27 @@ export const api = {
     }),
 
   getGroup: (groupId: string) => apiFetch<{ group: GroupOrder }>(`/api/groups/${encodeURIComponent(groupId)}`, null),
+
+  getGroupMenu: (groupId: string, restaurantId?: string) => {
+    const q = restaurantId ? `?restaurant_id=${encodeURIComponent(restaurantId)}` : '';
+    return apiFetch<{
+      group: GroupOrder;
+      restaurants: Array<{ id: string; name: string; cuisine: string; description: string; rating: number; open_hours: string }>;
+      selected_restaurant_id: string | null;
+      dishes: Array<{
+        id: string;
+        restaurant_id: string;
+        name: string;
+        veg_type: 'veg' | 'egg' | 'nonveg';
+        jain_friendly: boolean;
+        spice_level: number;
+        allergens: string[];
+        price: number;
+        prep_minutes: number;
+        rating: number;
+      }>;
+    }>(`/api/groups/${encodeURIComponent(groupId)}/menu${q}`, null);
+  },
 
   addGroupItem: (groupId: string, memberName: string, dishId: string, quantity = 1) =>
     apiFetch<{ group: GroupOrder }>(`/api/groups/${encodeURIComponent(groupId)}/items`, null, {

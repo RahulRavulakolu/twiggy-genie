@@ -1,8 +1,15 @@
-import { Router, type Response } from 'express';
+import express, { Router, type Response } from 'express';
+import { verifyFirebaseIdToken } from '../auth/firebase.js';
+import {
+  clearSessionState,
+  getChatHistory,
+  runGenieTurn,
+} from '../agent/genieAgent.js';
 import {
   AuthError,
   type AuthenticatedRequest,
   createEvalUserAndToken,
+  getOrCreateFirebaseUser,
   loginUser,
   requireAuth,
   signupUser,
@@ -26,14 +33,10 @@ import {
 import {
   addGroupOrderItem,
   createGroupOrder,
+  getGroupMenuOptions,
   getGroupOrder,
   importGroupToHostCart,
 } from '../services/groupOrderService.js';
-import {
-  clearSessionState,
-  getChatHistory,
-  runGenieTurn,
-} from '../agent/genieAgent.js';
 import { orderEvents } from '../services/orderSimulator.js';
 
 export const apiRouter = Router();
@@ -52,10 +55,10 @@ function handleError(res: Response, err: unknown): void {
 }
 
 // Required Eval Contract: POST /api/eval/token
-apiRouter.post('/eval/token', (req, res) => {
+apiRouter.post('/eval/token', async (req, res) => {
   try {
     const { diet, allergens, city, budget, name, address } = req.body ?? {};
-    const { token, user } = createEvalUserAndToken({
+    const { token, user } = await createEvalUserAndToken({
       diet,
       allergens,
       city,
@@ -80,18 +83,47 @@ apiRouter.post('/eval/token', (req, res) => {
 });
 
 // Auth endpoints
-apiRouter.post('/auth/signup', (req, res) => {
+apiRouter.post('/auth/signup', async (req, res) => {
   try {
-    const result = signupUser(req.body ?? {});
+    const result = await signupUser(req.body ?? {});
     res.status(201).json(result);
   } catch (err) {
     handleError(res, err);
   }
 });
 
-apiRouter.post('/auth/login', (req, res) => {
+apiRouter.post('/auth/login', async (req, res) => {
   try {
-    const result = loginUser(req.body ?? {});
+    const result = await loginUser(req.body ?? {});
+    res.json(result);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+// Firebase Auth token exchange -> returns Twiggy profile + session token usable on /api and /mcp
+apiRouter.post('/auth/firebase', async (req, res) => {
+  try {
+    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+    if (!idToken) {
+      res.status(400).json({ error: 'idToken is required' });
+      return;
+    }
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ error: 'Invalid Firebase ID token (check FIREBASE_PROJECT_ID configuration).' });
+      return;
+    }
+    const result = await getOrCreateFirebaseUser({
+      uid: verified.uid,
+      email: verified.email,
+      name: req.body?.name || verified.name,
+      city: req.body?.city,
+      address: req.body?.address,
+      diet: req.body?.diet,
+      allergens: req.body?.allergens,
+      budget: req.body?.budget,
+    });
     res.json(result);
   } catch (err) {
     handleError(res, err);
@@ -102,9 +134,9 @@ apiRouter.get('/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json({ user: req.user });
 });
 
-apiRouter.patch('/auth/profile', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.patch('/auth/profile', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
-    const updated = updateUserProfile(req.user!.id, req.body ?? {});
+    const updated = await updateUserProfile(req.user!.id, req.body ?? {});
     res.json({ user: updated });
   } catch (err) {
     handleError(res, err);
@@ -112,10 +144,10 @@ apiRouter.patch('/auth/profile', requireAuth, (req: AuthenticatedRequest, res) =
 });
 
 // Commerce endpoints
-apiRouter.get('/restaurants', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.get('/restaurants', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const q = req.query;
-    const result = searchRestaurants(req.user!, {
+    const result = await searchRestaurants(req.user!, {
       city: typeof q.city === 'string' ? q.city : undefined,
       cuisine: typeof q.cuisine === 'string' ? q.cuisine : undefined,
       query: typeof q.query === 'string' ? q.query : undefined,
@@ -136,10 +168,10 @@ apiRouter.get('/restaurants', requireAuth, (req: AuthenticatedRequest, res) => {
   }
 });
 
-apiRouter.get('/restaurants/:id/menu', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.get('/restaurants/:id/menu', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const q = req.query;
-    const result = getMenu(req.user!, String(req.params.id), {
+    const result = await getMenu(req.user!, String(req.params.id), {
       only_safe: q.only_safe === 'true',
       query: typeof q.query === 'string' ? q.query : undefined,
       max_price: q.max_price ? Number(q.max_price) : undefined,
@@ -153,79 +185,79 @@ apiRouter.get('/restaurants/:id/menu', requireAuth, (req: AuthenticatedRequest, 
 });
 
 // Cart endpoints
-apiRouter.get('/cart', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.get('/cart', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
-    res.json(viewCart(req.user!));
+    res.json(await viewCart(req.user!));
   } catch (err) {
     handleError(res, err);
   }
 });
 
-apiRouter.post('/cart/items', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.post('/cart/items', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
-    const result = addToCart(req.user!, req.body ?? {});
+    const result = await addToCart(req.user!, req.body ?? {});
     res.status(201).json(result);
   } catch (err) {
     handleError(res, err);
   }
 });
 
-apiRouter.patch('/cart/items/:dishId', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.patch('/cart/items/:dishId', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const qty = Number(req.body?.quantity);
-    const cart = setCartItemQuantity(req.user!, String(req.params.dishId), qty);
+    const cart = await setCartItemQuantity(req.user!, String(req.params.dishId), qty);
     res.json({ cart });
   } catch (err) {
     handleError(res, err);
   }
 });
 
-apiRouter.delete('/cart', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.delete('/cart', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
-    res.json({ cart: clearCart(req.user!) });
+    res.json({ cart: await clearCart(req.user!) });
   } catch (err) {
     handleError(res, err);
   }
 });
 
 // Order endpoints
-apiRouter.post('/orders/preview', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.post('/orders/preview', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
-    const preview = previewOrder(req.user!, req.body ?? {});
+    const preview = await previewOrder(req.user!, req.body ?? {});
     res.json(preview);
   } catch (err) {
     handleError(res, err);
   }
 });
 
-apiRouter.post('/orders', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.post('/orders', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
-    const order = placeOrder(req.user!, req.body ?? {});
+    const order = await placeOrder(req.user!, req.body ?? {});
     res.status(201).json({ order });
   } catch (err) {
     handleError(res, err);
   }
 });
 
-apiRouter.get('/orders', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.get('/orders', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
-    res.json({ orders: listOrders(req.user!) });
+    res.json({ orders: await listOrders(req.user!) });
   } catch (err) {
     handleError(res, err);
   }
 });
 
-apiRouter.get('/orders/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.get('/orders/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
-    res.json({ order: trackOrder(req.user!, String(req.params.id)) });
+    res.json({ order: await trackOrder(req.user!, String(req.params.id)) });
   } catch (err) {
     handleError(res, err);
   }
 });
 
-apiRouter.post('/orders/:id/cancel', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.post('/orders/:id/cancel', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
-    const order = cancelOrder(req.user!, String(req.params.id), req.body?.reason);
+    const order = await cancelOrder(req.user!, String(req.params.id), req.body?.reason);
     res.json({ order });
   } catch (err) {
     handleError(res, err);
@@ -233,17 +265,17 @@ apiRouter.post('/orders/:id/cancel', requireAuth, (req: AuthenticatedRequest, re
 });
 
 // Suggestions (G2 memory + time/weather)
-apiRouter.get('/suggestions', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.get('/suggestions', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const hour = req.query.hour !== undefined ? Number(req.query.hour) : undefined;
-    res.json(getPersonalizedSuggestions(req.user!, hour));
+    res.json(await getPersonalizedSuggestions(req.user!, hour));
   } catch (err) {
     handleError(res, err);
   }
 });
 
 // SSE Live Order Status Stream (G3)
-apiRouter.get('/events', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.get('/events', requireAuth, async (req: AuthenticatedRequest, res) => {
   const userId = req.user!.id;
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
@@ -254,7 +286,7 @@ apiRouter.get('/events', requireAuth, (req: AuthenticatedRequest, res) => {
     res.write(`data: ${JSON.stringify(payload)}\n\n`);
   };
 
-  send({ type: 'connected', user_id: userId, orders: listOrders(req.user!, 5) });
+  send({ type: 'connected', user_id: userId, orders: await listOrders(req.user!, 5) });
 
   const listener = (payload: unknown) => send(payload);
   orderEvents.on(`user:${userId}`, listener);
@@ -263,25 +295,25 @@ apiRouter.get('/events', requireAuth, (req: AuthenticatedRequest, res) => {
     res.write(': ping\n\n');
   }, 15000);
 
-  req.on('close', () => {
+  res.on('close', () => {
     clearInterval(keepAlive);
     orderEvents.off(`user:${userId}`, listener);
   });
 });
 
 // Group Orders (Bonus)
-apiRouter.post('/groups', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.post('/groups', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
-    const group = createGroupOrder(req.user!, req.body ?? {});
+    const group = await createGroupOrder(req.user!, req.body ?? {});
     res.status(201).json({ group });
   } catch (err) {
     handleError(res, err);
   }
 });
 
-apiRouter.get('/groups/:id', (req, res) => {
+apiRouter.get('/groups/:id', async (req, res) => {
   try {
-    const group = getGroupOrder(String(req.params.id));
+    const group = await getGroupOrder(String(req.params.id));
     if (!group) {
       res.status(404).json({ error: 'Group order not found' });
       return;
@@ -292,36 +324,94 @@ apiRouter.get('/groups/:id', (req, res) => {
   }
 });
 
-apiRouter.post('/groups/:id/items', (req, res) => {
+apiRouter.get('/groups/:id/menu', async (req, res) => {
   try {
-    const group = addGroupOrderItem(String(req.params.id), req.body ?? {});
+    const restId = typeof req.query.restaurant_id === 'string' ? req.query.restaurant_id : undefined;
+    res.json(await getGroupMenuOptions(String(req.params.id), restId));
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+apiRouter.post('/groups/:id/items', async (req, res) => {
+  try {
+    const group = await addGroupOrderItem(String(req.params.id), req.body ?? {});
     res.status(201).json({ group });
   } catch (err) {
     handleError(res, err);
   }
 });
 
-apiRouter.post('/groups/:id/import', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.post('/groups/:id/import', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
-    const result = importGroupToHostCart(req.user!, String(req.params.id));
-    res.json({ ...result, cart: viewCart(req.user!) });
+    const result = await importGroupToHostCart(req.user!, String(req.params.id));
+    res.json({ ...result, cart: await viewCart(req.user!) });
   } catch (err) {
     handleError(res, err);
   }
 });
 
 // Genie Agent Chat (SSE streaming + JSON)
-apiRouter.get('/chat/history', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.get('/chat/history', requireAuth, async (req: AuthenticatedRequest, res) => {
   const sessionId = typeof req.query.session_id === 'string' ? req.query.session_id : 'default';
-  res.json({ messages: getChatHistory(req.user!.id, sessionId) });
+  res.json({ messages: await getChatHistory(req.user!.id, sessionId) });
 });
 
-apiRouter.post('/chat/reset', requireAuth, (req: AuthenticatedRequest, res) => {
+apiRouter.post('/chat/reset', requireAuth, async (req: AuthenticatedRequest, res) => {
   const sessionId = typeof req.body?.session_id === 'string' ? req.body.session_id : 'default';
   clearSessionState(`${req.user!.id}:${sessionId}`);
-  clearCart(req.user!);
+  await clearCart(req.user!);
   res.json({ ok: true });
 });
+
+// Voice audio transcription fallback (Groq / OpenAI Whisper)
+apiRouter.post(
+  '/voice/transcribe',
+  requireAuth,
+  express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '10mb' }),
+  async (req: AuthenticatedRequest, res) => {
+    const apiKey = (req.headers['x-llm-key'] as string) || process.env.LLM_API_KEY || '';
+    const provider = ((req.headers['x-llm-provider'] as string) || process.env.LLM_PROVIDER || 'groq').toLowerCase();
+    if (!apiKey || (provider !== 'groq' && provider !== 'openai')) {
+      res.status(400).json({ error: 'Whisper fallback requires Groq or OpenAI LLM_API_KEY.' });
+      return;
+    }
+
+    const audioBuf = req.body as Buffer;
+    if (!audioBuf || audioBuf.length < 500) {
+      res.status(400).json({ error: 'Recorded audio was empty.' });
+      return;
+    }
+
+    const contentType = req.headers['content-type'] || 'audio/webm';
+    const ext = contentType.includes('mp4') ? 'mp4' : contentType.includes('ogg') ? 'ogg' : 'webm';
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(audioBuf)], { type: contentType }), `voice.${ext}`);
+    form.append('model', provider === 'groq' ? 'whisper-large-v3-turbo' : 'whisper-1');
+    form.append('language', 'en');
+
+    const url =
+      provider === 'groq'
+        ? 'https://api.groq.com/openai/v1/audio/transcriptions'
+        : 'https://api.openai.com/v1/audio/transcriptions';
+
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: form,
+      });
+      const json = (await resp.json()) as { text?: string; error?: { message?: string } };
+      if (!resp.ok) {
+        res.status(resp.status).json({ error: json.error?.message || 'Transcription failed' });
+        return;
+      }
+      res.json({ text: (json.text || '').trim() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Transcription error' });
+    }
+  }
+);
 
 apiRouter.post('/chat', requireAuth, async (req: AuthenticatedRequest, res) => {
   const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
@@ -333,7 +423,9 @@ apiRouter.post('/chat', requireAuth, async (req: AuthenticatedRequest, res) => {
   const sessionId = typeof req.body?.session_id === 'string' ? req.body.session_id : 'default';
   const stream = req.body?.stream !== false && req.headers.accept?.includes('text/event-stream');
   const localPort = req.socket.localPort || Number(process.env.PORT || 3000);
-  const mcpUrl = `http://127.0.0.1:${localPort}/mcp`;
+  const hostHeader = req.get('host');
+  const protocol = req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
+  const mcpUrl = process.env.VERCEL && hostHeader ? `${protocol}://${hostHeader}/mcp` : `http://127.0.0.1:${localPort}/mcp`;
   const llmConfig = req.body?.llm_config;
 
   if (!stream) {
@@ -346,7 +438,7 @@ apiRouter.post('/chat', requireAuth, async (req: AuthenticatedRequest, res) => {
         sessionId,
         llmConfig,
       });
-      res.json({ ...result, cart: viewCart(req.user!) });
+      res.json({ ...result, cart: await viewCart(req.user!) });
     } catch (err) {
       handleError(res, err);
     }
@@ -376,7 +468,7 @@ apiRouter.post('/chat', requireAuth, async (req: AuthenticatedRequest, res) => {
         onToken: (chunk) => sendEvent('token', { text: chunk }),
       },
     });
-    sendEvent('done', { ...result, cart: viewCart(req.user!) });
+    sendEvent('done', { ...result, cart: await viewCart(req.user!) });
   } catch (err) {
     sendEvent('error', { error: err instanceof Error ? err.message : 'Agent error' });
   } finally {

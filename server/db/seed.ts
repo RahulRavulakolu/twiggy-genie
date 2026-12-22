@@ -54,14 +54,22 @@ export function seedDatabase(db: DatabaseSync = getDb(), force = false): {
 
   db.exec('BEGIN');
   try {
-    if (force) {
-      db.exec('DELETE FROM cart_items; DELETE FROM carts; DELETE FROM dishes; DELETE FROM restaurants;');
-    }
-
+    // Upsert in place on reseed so existing orders referencing restaurants/dishes remain valid
     const insertRest = db.prepare(`
-      INSERT OR REPLACE INTO restaurants
+      INSERT INTO restaurants
       (id, name, city, cuisine, description, lat, lng, rating, open_hours, is_open, price_band)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        city = excluded.city,
+        cuisine = excluded.cuisine,
+        description = excluded.description,
+        lat = excluded.lat,
+        lng = excluded.lng,
+        rating = excluded.rating,
+        open_hours = excluded.open_hours,
+        is_open = excluded.is_open,
+        price_band = excluded.price_band
     `);
 
     for (const r of restaurants) {
@@ -81,9 +89,19 @@ export function seedDatabase(db: DatabaseSync = getDb(), force = false): {
     }
 
     const insertDish = db.prepare(`
-      INSERT OR REPLACE INTO dishes
+      INSERT INTO dishes
       (id, restaurant_id, name, veg_type, jain_friendly, spice_level, allergens, price, prep_minutes, rating)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        restaurant_id = excluded.restaurant_id,
+        name = excluded.name,
+        veg_type = excluded.veg_type,
+        jain_friendly = excluded.jain_friendly,
+        spice_level = excluded.spice_level,
+        allergens = excluded.allergens,
+        price = excluded.price,
+        prep_minutes = excluded.prep_minutes,
+        rating = excluded.rating
     `);
 
     for (const d of dishes) {
@@ -192,7 +210,10 @@ export function ensureDemoUser(db: DatabaseSync): void {
 }
 
 // Run if invoked directly
-if (import.meta.url === `file://${process.argv[1].replace(/\\/g, '/')}` || process.argv[1]?.endsWith('seed.ts')) {
+if (
+  process.argv[1] &&
+  (import.meta.url === `file://${process.argv[1].replace(/\\/g, '/')}` || process.argv[1].endsWith('seed.ts'))
+) {
   const result = seedDatabase(getDb(), true);
   console.log(`Seeded ${result.restaurantsCount} restaurants and ${result.dishesCount} dishes.`);
 }

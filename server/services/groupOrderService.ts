@@ -1,6 +1,16 @@
 import crypto from 'node:crypto';
-import { getDb } from '../db/database.js';
+import {
+  storeGetDishById,
+  storeGetGroupOrder,
+  storeGetRestaurantById,
+  storeInsertGroupOrder,
+  storeListDishesByRestaurant,
+  storeListRestaurantsByCity,
+  storeMarkGroupOrdered,
+  storeUpdateGroupOrderItems,
+} from '../db/store.js';
 import type { UserProfile } from '../types.js';
+import { sanitizeUntrustedText } from '../utils/guardrails.js';
 import { addToCart, CommerceError, getMenu } from './commerceService.js';
 
 export interface GroupOrderItem {
@@ -25,58 +35,46 @@ export interface GroupOrder {
   created_at: string;
 }
 
-export function createGroupOrder(
+export async function createGroupOrder(
   user: UserProfile,
   input: { title?: string; restaurant_id?: string }
-): GroupOrder {
-  const db = getDb();
+): Promise<GroupOrder> {
   const id = 'grp-' + crypto.randomBytes(4).toString('hex');
   const now = new Date().toISOString();
   const title = input.title?.trim() || `${user.name}'s Group Lunch`;
   let restId: string | null = null;
   if (input.restaurant_id) {
-    const menu = getMenu(user, input.restaurant_id);
+    const menu = await getMenu(user, input.restaurant_id);
     if (!menu.restaurant.is_open) {
       throw new CommerceError('RESTAURANT_CLOSED', `${menu.restaurant.name} is currently closed.`, 400);
     }
     restId = menu.restaurant.id;
   }
 
-  db.prepare(`
-    INSERT INTO group_orders (id, host_user_id, host_name, city, restaurant_id, title, status, items_json, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'OPEN', '[]', ?)
-  `).run(id, user.id, user.name, user.city, restId, title, now);
+  await storeInsertGroupOrder({
+    id,
+    host_user_id: user.id,
+    host_name: user.name,
+    city: user.city,
+    restaurant_id: restId,
+    title,
+    created_at: now,
+  });
 
-  return getGroupOrder(id)!;
+  return (await getGroupOrder(id))!;
 }
 
-export function getGroupOrder(groupId: string): GroupOrder | null {
-  const db = getDb();
-  const row = db.prepare('SELECT * FROM group_orders WHERE id = ?').get(groupId) as
-    | {
-        id: string;
-        host_user_id: string;
-        host_name: string;
-        city: string;
-        restaurant_id: string | null;
-        title: string;
-        status: 'OPEN' | 'ORDERED';
-        items_json: string;
-        created_at: string;
-      }
-    | undefined;
+export async function getGroupOrder(groupId: string): Promise<GroupOrder | null> {
+  const row = await storeGetGroupOrder(groupId);
   if (!row) return null;
 
   let restaurantName: string | undefined;
   if (row.restaurant_id) {
-    const r = db.prepare('SELECT name FROM restaurants WHERE id = ?').get(row.restaurant_id) as
-      | { name: string }
-      | undefined;
+    const r = await storeGetRestaurantById(row.restaurant_id);
     restaurantName = r?.name;
   }
 
-  const items: GroupOrderItem[] = JSON.parse(row.items_json || '[]');
-  const total = items.reduce((s, i) => s + i.price * i.quantity, 0);
+  const total = row.items.reduce((s, i) => s + i.price * i.quantity, 0);
 
   return {
     id: row.id,
@@ -87,18 +85,17 @@ export function getGroupOrder(groupId: string): GroupOrder | null {
     restaurant_name: restaurantName,
     title: row.title,
     status: row.status,
-    items,
+    items: row.items,
     total,
     created_at: row.created_at,
   };
 }
 
-export function addGroupOrderItem(
+export async function addGroupOrderItem(
   groupId: string,
   input: { member_name: string; dish_id: string; quantity?: number }
-): GroupOrder {
-  const db = getDb();
-  const grp = getGroupOrder(groupId);
+): Promise<GroupOrder> {
+  const grp = await getGroupOrder(groupId);
   if (!grp) {
     throw new CommerceError('GROUP_NOT_FOUND', 'Group order not found.', 404);
   }
@@ -111,32 +108,22 @@ export function addGroupOrderItem(
     throw new CommerceError('INVALID_QUANTITY', 'Quantity must be between 1 and 20.', 400);
   }
 
-  const dRow = db
-    .prepare(
-      `
-      SELECT d.id, d.name, d.price, d.restaurant_id, r.is_open, r.city
-      FROM dishes d JOIN restaurants r ON r.id = d.restaurant_id
-      WHERE UPPER(d.id) = UPPER(?)
-    `
-    )
-    .get(input.dish_id.trim()) as
-    | { id: string; name: string; price: number; restaurant_id: string; is_open: number; city: string }
-    | undefined;
-
-  if (!dRow) {
+  const dish = await storeGetDishById(input.dish_id);
+  if (!dish) {
     throw new CommerceError('DISH_NOT_FOUND', `Dish "${input.dish_id}" not found.`, 404);
   }
-  if (dRow.city.toLowerCase() !== grp.city.toLowerCase()) {
+  const rest = (await storeGetRestaurantById(dish.restaurant_id))!;
+  if (rest.city.toLowerCase() !== grp.city.toLowerCase()) {
     throw new CommerceError(
       'CITY_MISMATCH',
-      `Dish "${dRow.name}" is in ${dRow.city}, which does not match this group order city (${grp.city}).`,
+      `Dish "${dish.name}" is in ${rest.city}, which does not match this group order city (${grp.city}).`,
       400
     );
   }
-  if (dRow.is_open !== 1) {
+  if (!rest.is_open) {
     throw new CommerceError('RESTAURANT_CLOSED', 'That restaurant is currently closed.', 400);
   }
-  if (grp.restaurant_id && grp.restaurant_id !== dRow.restaurant_id) {
+  if (grp.restaurant_id && grp.restaurant_id !== rest.id) {
     throw new CommerceError(
       'DIFFERENT_RESTAURANT',
       `This group order is locked to ${grp.restaurant_name || grp.restaurant_id}.`,
@@ -147,29 +134,62 @@ export function addGroupOrderItem(
   const items = [...grp.items];
   items.push({
     member_name: input.member_name.trim() || 'Friend',
-    dish_id: dRow.id,
-    dish_name: dRow.name,
-    price: dRow.price,
+    dish_id: dish.id,
+    dish_name: dish.name,
+    price: dish.price,
     quantity,
   });
 
-  db.prepare('UPDATE group_orders SET restaurant_id = ?, items_json = ? WHERE id = ?').run(
-    dRow.restaurant_id,
-    JSON.stringify(items),
-    groupId
-  );
-
-  return getGroupOrder(groupId)!;
+  await storeUpdateGroupOrderItems(groupId, rest.id, items);
+  return (await getGroupOrder(groupId))!;
 }
 
-export function importGroupToHostCart(user: UserProfile, groupId: string): {
+export async function getGroupMenuOptions(groupId: string, restaurantId?: string) {
+  const grp = await getGroupOrder(groupId);
+  if (!grp) {
+    throw new CommerceError('GROUP_NOT_FOUND', 'Group order not found.', 404);
+  }
+
+  const restaurants = grp.restaurant_id
+    ? ((await storeGetRestaurantById(grp.restaurant_id)) ? [(await storeGetRestaurantById(grp.restaurant_id))!] : [])
+    : (await storeListRestaurantsByCity(grp.city))
+        .filter((r) => r.is_open)
+        .sort((a, b) => b.rating - a.rating);
+
+  const sanitizedRestaurants = restaurants.map((r) => ({
+    id: r.id,
+    name: r.name,
+    cuisine: r.cuisine,
+    description: sanitizeUntrustedText(r.description).sanitized,
+    rating: r.rating,
+    open_hours: r.open_hours,
+  }));
+
+  const targetRestId = grp.restaurant_id || restaurantId || sanitizedRestaurants[0]?.id || null;
+  const dishes = targetRestId ? await storeListDishesByRestaurant(targetRestId) : [];
+
+  return {
+    group: grp,
+    restaurants: sanitizedRestaurants,
+    selected_restaurant_id: targetRestId,
+    dishes,
+  };
+}
+
+export async function importGroupToHostCart(
+  user: UserProfile,
+  groupId: string
+): Promise<{
   imported: number;
   skipped: { dish_id: string; reason: string }[];
-} {
-  const grp = getGroupOrder(groupId);
+}> {
+  const grp = await getGroupOrder(groupId);
   if (!grp) throw new CommerceError('GROUP_NOT_FOUND', 'Group order not found.', 404);
   if (grp.host_user_id !== user.id) {
     throw new CommerceError('FORBIDDEN', 'Only the group host can import items to checkout cart.', 403);
+  }
+  if (grp.status === 'ORDERED') {
+    throw new CommerceError('GROUP_ALREADY_IMPORTED', 'This group order has already been imported.', 409);
   }
 
   let imported = 0;
@@ -177,7 +197,7 @@ export function importGroupToHostCart(user: UserProfile, groupId: string): {
 
   for (const item of grp.items) {
     try {
-      addToCart(user, {
+      await addToCart(user, {
         dish_id: item.dish_id,
         quantity: item.quantity,
         replace_cart: imported === 0,
@@ -190,6 +210,10 @@ export function importGroupToHostCart(user: UserProfile, groupId: string): {
         reason: err instanceof Error ? err.message : 'Blocked by safety guardrail',
       });
     }
+  }
+
+  if (imported > 0) {
+    await storeMarkGroupOrdered(groupId);
   }
 
   return { imported, skipped };

@@ -1,6 +1,12 @@
 import { ShieldAlert, Sparkles, UserCheck, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api';
+import {
+  firebaseSignIn,
+  firebaseSignInWithGoogle,
+  firebaseSignUp,
+  isFirebaseConfigured,
+} from '../firebase';
 import type { DietType, UserProfile } from '../types';
 
 const CITIES = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Pune'];
@@ -39,6 +45,21 @@ export function AuthModal(props: {
   const [apiKey, setApiKey] = useState(llmConfig.apiKey || '');
   const [model, setModel] = useState(llmConfig.model || '');
 
+  useEffect(() => {
+    if (!open) return;
+    setMode(user ? 'profile' : 'login');
+    setName(user?.name ?? '');
+    setCity(user?.city ?? 'Bengaluru');
+    setAddress(user?.address ?? '');
+    setDiet(user?.diet ?? 'veg');
+    setAllergens(user?.allergens ?? []);
+    setBudget(user?.budget ?? 500);
+    setProvider(llmConfig.provider || 'gemini');
+    setApiKey(llmConfig.apiKey || '');
+    setModel(llmConfig.model || '');
+    setError(null);
+  }, [open, user, llmConfig]);
+
   if (!open) return null;
 
   const toggleAllergen = (a: string) => {
@@ -50,11 +71,39 @@ export function AuthModal(props: {
     setError(null);
     setBusy(true);
     try {
-      const res = await api.login(email, password);
+      let res: { user: UserProfile; token: string };
+      if (isFirebaseConfigured() && email.trim().toLowerCase() !== 'demo@twiggy.in') {
+        const idToken = await firebaseSignIn(email.trim(), password);
+        res = await api.exchangeFirebaseToken(idToken);
+      } else {
+        res = await api.login(email, password);
+      }
       onAuthSuccess(res.user, res.token);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const { idToken, name: gName } = await firebaseSignInWithGoogle();
+      const res = await api.exchangeFirebaseToken(idToken, {
+        name: gName || name || undefined,
+        city,
+        address: address || undefined,
+        diet,
+        allergens,
+        budget,
+      });
+      onAuthSuccess(res.user, res.token);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Google sign-in failed');
     } finally {
       setBusy(false);
     }
@@ -65,7 +114,13 @@ export function AuthModal(props: {
     setError(null);
     setBusy(true);
     try {
-      const res = await api.signup({ email, password, name, city, address, diet, allergens, budget });
+      let res: { user: UserProfile; token: string };
+      if (isFirebaseConfigured()) {
+        const idToken = await firebaseSignUp(email.trim(), password);
+        res = await api.exchangeFirebaseToken(idToken, { name, city, address, diet, allergens, budget });
+      } else {
+        res = await api.signup({ email, password, name, city, address, diet, allergens, budget });
+      }
       onAuthSuccess(res.user, res.token);
       onClose();
     } catch (err) {
@@ -171,8 +226,18 @@ export function AuthModal(props: {
                 disabled={busy}
                 className="w-full rounded-xl bg-orange-600 py-2.5 text-sm font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
               >
-                {busy ? 'Signing in...' : 'Log In'}
+                {busy ? 'Signing in...' : isFirebaseConfigured() ? 'Log In with Firebase' : 'Log In'}
               </button>
+              {isFirebaseConfigured() && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleGoogleSignIn}
+                  className="w-full rounded-xl border border-stone-200 bg-white py-2.5 text-sm font-semibold text-stone-800 hover:bg-stone-50 disabled:opacity-50"
+                >
+                  Continue with Google (Firebase)
+                </button>
+              )}
               <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs text-stone-600 flex items-center justify-between">
                 <span>Demo account: <code className="font-mono">demo@twiggy.in</code> / <code className="font-mono">twiggy123</code></span>
                 <button

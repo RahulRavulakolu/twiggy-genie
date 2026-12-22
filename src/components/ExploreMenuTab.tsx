@@ -1,4 +1,4 @@
-import { Clock, Lock, Plus, Search, ShieldAlert, Star } from 'lucide-react';
+import { ArrowRight, Check, Clock, Lock, Plus, Search, ShieldAlert, ShoppingBag, Star } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import type { DishWithSafety, RestaurantWithEta, UserProfile } from '../types';
@@ -9,18 +9,29 @@ const CUISINES = ['', 'South Indian', 'North Indian', 'Biryani', 'Chinese', 'Str
 export function ExploreMenuTab(props: {
   token: string;
   user: UserProfile;
-  onAddDish: (dishId: string) => Promise<void>;
+  onAddDish: (dishId: string) => Promise<boolean>;
+  onOpenCart?: () => void;
 }) {
-  const { token, user, onAddDish } = props;
+  const { token, user, onAddDish, onOpenCart } = props;
   const [city, setCity] = useState(user.city);
   const [cuisine, setCuisine] = useState('');
   const [query, setQuery] = useState('');
   const [includeClosed, setIncludeClosed] = useState(true);
   const [restaurants, setRestaurants] = useState<RestaurantWithEta[]>([]);
   const [selectedRest, setSelectedRest] = useState<RestaurantWithEta | null>(null);
-  const [dishes, setDishes] = useState<DishWithSafety[]>([]);
+  const [menuData, setMenuData] = useState<{
+    restaurantId: string;
+    contextKey: string;
+    dishes: DishWithSafety[];
+  } | null>(null);
+  const [menuLoading, setMenuLoading] = useState(false);
+  const [menuError, setMenuError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [addingId, setAddingId] = useState<string | null>(null);
+  const [justAddedId, setJustAddedId] = useState<string | null>(null);
+  const [addedBanner, setAddedBanner] = useState<string | null>(null);
+
+  const safetyContextKey = `${user.diet}:${[...user.allergens].sort().join(',')}`;
 
   useEffect(() => {
     setCity(user.city);
@@ -52,18 +63,44 @@ export function ExploreMenuTab(props: {
   }, [token, city, cuisine, query, includeClosed]);
 
   useEffect(() => {
-    if (!selectedRest) return;
+    if (!selectedRest) {
+      setMenuData(null);
+      setMenuError(null);
+      return;
+    }
     let active = true;
+    const reqRestId = selectedRest.id;
+    const reqCtx = safetyContextKey;
+    setMenuLoading(true);
+    setMenuError(null);
     api
-      .getMenu(token, selectedRest.id)
+      .getMenu(token, reqRestId)
       .then((res) => {
-        if (active) setDishes(res.dishes);
+        if (active) {
+          setMenuData({ restaurantId: reqRestId, contextKey: reqCtx, dishes: res.dishes });
+        }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (active) {
+          setMenuData(null);
+          setMenuError(err instanceof Error ? err.message : 'Failed to load restaurant menu.');
+        }
+      })
+      .finally(() => {
+        if (active) setMenuLoading(false);
+      });
     return () => {
       active = false;
     };
-  }, [token, selectedRest?.id, user.diet, user.allergens]);
+  }, [token, selectedRest?.id, safetyContextKey]);
+
+  const dishes =
+    selectedRest &&
+    menuData &&
+    menuData.restaurantId === selectedRest.id &&
+    menuData.contextKey === safetyContextKey
+      ? menuData.dishes
+      : [];
 
   return (
     <div className="grid h-full grid-cols-1 gap-4 lg:grid-cols-12 overflow-hidden">
@@ -182,9 +219,34 @@ export function ExploreMenuTab(props: {
                   This restaurant is currently closed — ordering is disabled by M2 guardrails.
                 </div>
               )}
+              {addedBanner && (
+                <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                  <span className="flex items-center gap-1.5">
+                    <ShoppingBag className="h-3.5 w-3.5 text-emerald-600" />
+                    Added <strong>{addedBanner}</strong> to your Live Cart.
+                  </span>
+                  {onOpenCart && (
+                    <button
+                      type="button"
+                      onClick={onOpenCart}
+                      className="inline-flex items-center gap-1 font-semibold text-emerald-900 hover:underline"
+                    >
+                      View Cart <ArrowRight className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="mt-3 flex-1 space-y-2 overflow-y-auto pr-1">
+              {menuLoading && dishes.length === 0 && (
+                <p className="text-xs text-stone-400 p-2">Loading safety-checked menu...</p>
+              )}
+              {menuError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+                  {menuError}
+                </div>
+              )}
               {dishes.map((d) => (
                 <div
                   key={d.id}
@@ -234,14 +296,31 @@ export function ExploreMenuTab(props: {
                     onClick={async () => {
                       setAddingId(d.id);
                       try {
-                        await onAddDish(d.id);
+                        const ok = await onAddDish(d.id);
+                        if (ok) {
+                          setJustAddedId(d.id);
+                          setAddedBanner(d.name);
+                          setTimeout(() => setJustAddedId((curr) => (curr === d.id ? null : curr)), 1500);
+                        }
                       } finally {
                         setAddingId(null);
                       }
                     }}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-600 disabled:cursor-not-allowed disabled:bg-stone-200 disabled:text-stone-400 transition"
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold text-white transition disabled:cursor-not-allowed disabled:bg-stone-200 disabled:text-stone-400 ${
+                      justAddedId === d.id
+                        ? 'bg-emerald-600 hover:bg-emerald-700'
+                        : 'bg-stone-900 hover:bg-orange-600'
+                    }`}
                   >
-                    <Plus className="h-3.5 w-3.5" /> Add
+                    {justAddedId === d.id ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" /> Added
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="h-3.5 w-3.5" /> Add
+                      </>
+                    )}
                   </button>
                 </div>
               ))}

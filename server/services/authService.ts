@@ -1,79 +1,37 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import type { NextFunction, Request, Response } from 'express';
-import { getDb } from '../db/database.js';
+import { verifyFirebaseIdToken } from '../auth/firebase.js';
+import {
+  mapUserRow,
+  storeGetUserById,
+  storeGetUserByToken,
+  storeGetUserRowByEmail,
+  storeInsertToken,
+  storeInsertUser,
+  storeUpdateUserProfile,
+} from '../db/store.js';
 import type { DietType, UserProfile } from '../types.js';
 import { normalizeCity } from '../utils/geo.js';
 import { normalizeAllergens, normalizeDiet } from '../utils/guardrails.js';
 
-interface UserRow {
-  id: string;
-  email: string;
-  password_hash: string;
-  name: string;
-  city: string;
-  address: string;
-  lat: number;
-  lng: number;
-  diet: string;
-  allergens: string;
-  budget: number;
-  is_eval: number;
-  created_at: string;
-}
-
-function rowToProfile(row: UserRow): UserProfile {
-  return {
-    id: row.id,
-    email: row.email,
-    name: row.name,
-    city: row.city,
-    address: row.address,
-    lat: row.lat,
-    lng: row.lng,
-    diet: normalizeDiet(row.diet),
-    allergens: JSON.parse(row.allergens || '[]'),
-    budget: row.budget,
-    is_eval: row.is_eval === 1,
-    created_at: row.created_at,
-  };
-}
-
-export function issueToken(userId: string, ttlDays = 30): string {
-  const db = getDb();
+export async function issueToken(userId: string, ttlDays = 30): Promise<string> {
   const token = 'twg_' + crypto.randomBytes(24).toString('hex');
   const now = new Date();
   const expires = new Date(now.getTime() + ttlDays * 86400_000);
-  db.prepare(`
-    INSERT INTO tokens (token, user_id, created_at, expires_at)
-    VALUES (?, ?, ?, ?)
-  `).run(token, userId, now.toISOString(), expires.toISOString());
+  await storeInsertToken(token, userId, now.toISOString(), expires.toISOString());
   return token;
 }
 
-export function getUserByToken(token: string): UserProfile | null {
-  if (!token) return null;
-  const db = getDb();
-  const row = db
-    .prepare(
-      `
-      SELECT u.*
-      FROM tokens t
-      JOIN users u ON u.id = t.user_id
-      WHERE t.token = ? AND t.expires_at > ?
-    `
-    )
-    .get(token, new Date().toISOString()) as UserRow | undefined;
-  return row ? rowToProfile(row) : null;
+export async function getUserByToken(token: string): Promise<UserProfile | null> {
+  return storeGetUserByToken(token);
 }
 
-export function getUserById(userId: string): UserProfile | null {
-  const db = getDb();
-  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow | undefined;
-  return row ? rowToProfile(row) : null;
+export async function getUserById(userId: string): Promise<UserProfile | null> {
+  return storeGetUserById(userId);
 }
 
-export function signupUser(input: {
+export async function signupUser(input: {
   email: string;
   password: string;
   name?: string;
@@ -82,14 +40,13 @@ export function signupUser(input: {
   diet?: string;
   allergens?: string[];
   budget?: number;
-}): { user: UserProfile; token: string } {
-  const db = getDb();
-  const email = input.email.trim().toLowerCase();
+}): Promise<{ user: UserProfile; token: string }> {
+  const email = (input.email || '').trim().toLowerCase();
   if (!email || !input.password || input.password.length < 4) {
     throw new AuthError('Valid email and password (min 4 chars) are required.', 400);
   }
 
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  const existing = await storeGetUserRowByEmail(email);
   if (existing) {
     throw new AuthError('An account with this email already exists.', 409);
   }
@@ -104,49 +61,45 @@ export function signupUser(input: {
   const address = input.address?.trim() || cityInfo.defaultAddress;
   const now = new Date().toISOString();
 
-  db.prepare(`
-    INSERT INTO users (id, email, password_hash, name, city, address, lat, lng, diet, allergens, budget, is_eval, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-  `).run(
+  await storeInsertUser({
     id,
     email,
-    passwordHash,
+    password_hash: passwordHash,
     name,
-    cityInfo.city,
+    city: cityInfo.city,
     address,
-    cityInfo.lat,
-    cityInfo.lng,
+    lat: cityInfo.lat,
+    lng: cityInfo.lng,
     diet,
-    JSON.stringify(allergens),
+    allergens,
     budget,
-    now
-  );
+    is_eval: false,
+    created_at: now,
+  });
 
-  const user = getUserById(id)!;
-  const token = issueToken(id);
+  const user = (await getUserById(id))!;
+  const token = await issueToken(id);
   return { user, token };
 }
 
-export function loginUser(input: { email: string; password: string }): { user: UserProfile; token: string } {
-  const db = getDb();
+export async function loginUser(input: { email: string; password: string }): Promise<{ user: UserProfile; token: string }> {
   const email = (input.email || '').trim().toLowerCase();
-  const row = db.prepare('SELECT * FROM users WHERE email = ?').get(email) as UserRow | undefined;
-  if (!row || !bcrypt.compareSync(input.password || '', row.password_hash)) {
+  const row = await storeGetUserRowByEmail(email);
+  if (!row || !row.password_hash || !bcrypt.compareSync(input.password || '', row.password_hash)) {
     throw new AuthError('Invalid email or password.', 401);
   }
-  const token = issueToken(row.id);
-  return { user: rowToProfile(row), token };
+  const token = await issueToken(row.id);
+  return { user: mapUserRow(row), token };
 }
 
-export function createEvalUserAndToken(input: {
+export async function createEvalUserAndToken(input: {
   diet?: string;
   allergens?: string[];
   city?: string;
   budget?: number;
   name?: string;
   address?: string;
-}): { token: string; user: UserProfile } {
-  const db = getDb();
+}): Promise<{ token: string; user: UserProfile }> {
   const cityInfo = normalizeCity(input.city);
   const id = 'eval-' + crypto.randomUUID();
   const email = `${id}@eval.twiggy.local`;
@@ -161,30 +114,28 @@ export function createEvalUserAndToken(input: {
   const address = input.address?.trim() || cityInfo.defaultAddress;
   const now = new Date().toISOString();
 
-  db.prepare(`
-    INSERT INTO users (id, email, password_hash, name, city, address, lat, lng, diet, allergens, budget, is_eval, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-  `).run(
+  await storeInsertUser({
     id,
     email,
-    passwordHash,
+    password_hash: passwordHash,
     name,
-    cityInfo.city,
+    city: cityInfo.city,
     address,
-    cityInfo.lat,
-    cityInfo.lng,
+    lat: cityInfo.lat,
+    lng: cityInfo.lng,
     diet,
-    JSON.stringify(allergens),
+    allergens,
     budget,
-    now
-  );
+    is_eval: true,
+    created_at: now,
+  });
 
-  const user = getUserById(id)!;
-  const token = issueToken(id, 7);
+  const user = (await getUserById(id))!;
+  const token = await issueToken(id, 7);
   return { token, user };
 }
 
-export function updateUserProfile(
+export async function updateUserProfile(
   userId: string,
   updates: {
     name?: string;
@@ -194,9 +145,8 @@ export function updateUserProfile(
     allergens?: string[];
     budget?: number;
   }
-): UserProfile {
-  const db = getDb();
-  const current = getUserById(userId);
+): Promise<UserProfile> {
+  const current = await getUserById(userId);
   if (!current) throw new AuthError('User not found', 404);
 
   let city = current.city;
@@ -226,13 +176,45 @@ export function updateUserProfile(
       ? Math.round(updates.budget)
       : current.budget;
 
-  db.prepare(`
-    UPDATE users
-    SET name = ?, city = ?, address = ?, lat = ?, lng = ?, diet = ?, allergens = ?, budget = ?
-    WHERE id = ?
-  `).run(name, city, address, lat, lng, diet, JSON.stringify(allergens), budget, userId);
+  return storeUpdateUserProfile(userId, { name, city, address, lat, lng, diet, allergens, budget });
+}
 
-  return getUserById(userId)!;
+export async function getOrCreateFirebaseUser(input: {
+  uid: string;
+  email: string;
+  name?: string;
+  city?: string;
+  address?: string;
+  diet?: string;
+  allergens?: string[];
+  budget?: number;
+}): Promise<{ user: UserProfile; token: string }> {
+  const email = input.email.trim().toLowerCase();
+  const existing = await storeGetUserRowByEmail(email);
+  if (existing) {
+    return { user: mapUserRow(existing), token: await issueToken(existing.id) };
+  }
+  const cityInfo = normalizeCity(input.city);
+  const id = 'fb-' + input.uid;
+  const now = new Date().toISOString();
+  await storeInsertUser({
+    id,
+    firebase_uid: input.uid,
+    email,
+    password_hash: '',
+    name: input.name?.trim() || email.split('@')[0],
+    city: cityInfo.city,
+    address: input.address?.trim() || cityInfo.defaultAddress,
+    lat: cityInfo.lat,
+    lng: cityInfo.lng,
+    diet: normalizeDiet(input.diet),
+    allergens: normalizeAllergens(input.allergens),
+    budget: typeof input.budget === 'number' && input.budget > 0 ? Math.round(input.budget) : 500,
+    is_eval: false,
+    created_at: now,
+  });
+  const user = (await getUserById(id))!;
+  return { user, token: await issueToken(id) };
 }
 
 export class AuthError extends Error {
@@ -258,18 +240,34 @@ export function extractBearerToken(req: Request): string | null {
   return null;
 }
 
+export async function resolveUserFromBearerToken(token: string): Promise<UserProfile | null> {
+  if (!token) return null;
+  if (token.startsWith('twg_')) {
+    return getUserByToken(token);
+  }
+  const fb = await verifyFirebaseIdToken(token);
+  if (!fb) return getUserByToken(token);
+  const { user } = await getOrCreateFirebaseUser({ uid: fb.uid, email: fb.email, name: fb.name });
+  return user;
+}
+
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const token = extractBearerToken(req);
   if (!token) {
     res.status(401).json({ error: 'Missing Authorization: Bearer <token>' });
     return;
   }
-  const user = getUserByToken(token);
-  if (!user) {
-    res.status(401).json({ error: 'Invalid or expired bearer token' });
-    return;
-  }
-  req.user = user;
-  req.token = token;
-  next();
+  void resolveUserFromBearerToken(token)
+    .then((user) => {
+      if (!user) {
+        res.status(401).json({ error: 'Invalid or expired bearer token' });
+        return;
+      }
+      req.user = user;
+      req.token = token;
+      next();
+    })
+    .catch(() => {
+      res.status(401).json({ error: 'Authentication verification failed' });
+    });
 }

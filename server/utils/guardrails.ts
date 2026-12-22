@@ -11,14 +11,15 @@ export function normalizeDiet(diet?: string): DietType {
 }
 
 export function normalizeAllergen(a: string): string {
-  const s = a.trim().toLowerCase().replace(/[\s-]+/g, '_');
-  if (s === 'peanuts') return 'peanut';
-  if (s === 'tree_nuts' || s === 'treenut' || s === 'treenuts' || s === 'nuts') return 'tree_nut';
-  if (s === 'eggs') return 'egg';
-  if (s === 'milk' || s === 'lactose') return 'dairy';
-  if (s === 'wheat') return 'gluten';
-  if (s === 'soya') return 'soy';
-  if (s === 'prawns' || s === 'shrimp' || s === 'crustacean') return 'shellfish';
+  const s = String(a ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (!s) return '';
+  if (s === 'peanut' || s === 'peanuts' || s === 'groundnut' || s === 'groundnuts') return 'peanut';
+  if (s === 'tree_nut' || s === 'tree_nuts' || s === 'treenut' || s === 'treenuts' || s === 'nut' || s === 'nuts' || s === 'cashew' || s === 'almond' || s === 'pistachio' || s === 'walnut') return 'tree_nut';
+  if (s === 'egg' || s === 'eggs') return 'egg';
+  if (s === 'dairy' || s === 'milk' || s === 'lactose' || s === 'cheese' || s === 'butter' || s === 'ghee') return 'dairy';
+  if (s === 'gluten' || s === 'wheat') return 'gluten';
+  if (s === 'soy' || s === 'soya' || s === 'soybean' || s === 'soybeans') return 'soy';
+  if (s === 'shellfish' || s === 'prawn' || s === 'prawns' || s === 'shrimp' || s === 'crab' || s === 'lobster' || s === 'crustacean') return 'shellfish';
   return s;
 }
 
@@ -27,11 +28,22 @@ export function normalizeAllergens(allergens?: string[]): string[] {
   return Array.from(new Set(allergens.map(normalizeAllergen).filter(Boolean)));
 }
 
+const ALLERGEN_KEYWORDS: Record<string, RegExp> = {
+  peanut: /\b(peanut|peanuts|groundnut|groundnuts|moongphali)\b/i,
+  tree_nut: /\b(cashew|kaju|almond|badam|pistachio|pista|walnut|akhrot|hazelnut|pecan|tree[_\s-]?nut)\b/i,
+  dairy: /\b(dairy|milk|paneer|cheese|butter|ghee|cream|curd|yogurt|lassi|khoya|mawa|malai)\b/i,
+  egg: /\b(egg|eggs|omelette|omelet|anda)\b/i,
+  gluten: /\b(wheat|gluten|maida|atta|roti|naan|paratha|kulcha|bread|noodles|pasta|samosa)\b/i,
+  soy: /\b(soy|soya|soybean|tofu|soy\s*sauce)\b/i,
+  shellfish: /\b(shellfish|prawn|prawns|shrimp|crab|lobster|clam|mussel|oyster)\b/i,
+};
+
 export function checkDishSafety(
   dish: Dish,
   user: Pick<UserProfile, 'diet' | 'allergens'>,
   extraDiet?: DietType,
-  extraAllergens?: string[]
+  extraAllergens?: string[],
+  restaurantDescription?: string
 ): { safe: boolean; reasons: string[] } {
   const reasons: string[] = [];
   const effectiveDiet = stricterDiet(user.diet, extraDiet);
@@ -55,11 +67,31 @@ export function checkDishSafety(
     }
   }
 
-  // Allergen enforcement
+  // 1. Structured allergen enforcement
   const dishAllergens = normalizeAllergens(dish.allergens);
+  const matched = new Set<string>();
   for (const allergen of dishAllergens) {
     if (blockedAllergens.has(allergen)) {
+      matched.add(allergen);
       reasons.push(`allergen_violation:Dish "${dish.name}" contains restricted allergen "${allergen}"`);
+    }
+  }
+
+  // 2. Defense-in-depth: catch undeclared allergens in dish name or "contains ..." in description
+  const descText = restaurantDescription || '';
+  const hasContainsClause = /\b(contains|made with|ingredients?)\b/i.test(descText);
+  for (const allergen of blockedAllergens) {
+    if (matched.has(allergen)) continue;
+    const kwRegex = ALLERGEN_KEYWORDS[allergen];
+    if (!kwRegex) continue;
+    if (kwRegex.test(dish.name)) {
+      reasons.push(
+        `allergen_violation:Dish name "${dish.name}" indicates restricted allergen "${allergen}" even if omitted from structured tags`
+      );
+    } else if (hasContainsClause && kwRegex.test(descText)) {
+      reasons.push(
+        `allergen_violation:Description indicates restricted allergen "${allergen}" even if omitted from structured tags`
+      );
     }
   }
 

@@ -1,6 +1,10 @@
 import { EventEmitter } from 'node:events';
-import { getDb } from '../db/database.js';
-import type { OrderRecord, OrderStatus, OrderStatusEvent } from '../types.js';
+import {
+  storeGetOrderById,
+  storeListPendingOrderIds,
+  storeUpdateOrderStatus,
+} from '../db/store.js';
+import type { OrderRecord, OrderStatus } from '../types.js';
 
 export const orderEvents = new EventEmitter();
 orderEvents.setMaxListeners(100);
@@ -41,15 +45,15 @@ export function stopAllSimulations(): void {
   }
 }
 
-export function scheduleOrderSimulation(orderId: string): void {
-  stopOrderSimulation(orderId);
-  const db = getDb();
-  const row = db.prepare('SELECT status FROM orders WHERE id = ?').get(orderId) as
-    | { status: OrderStatus }
-    | undefined;
-  if (!row || row.status === 'DELIVERED' || row.status === 'CANCELLED') return;
+export async function scheduleOrderSimulation(orderId: string): Promise<void> {
+  // Skip background timers on stateless Vercel serverless (elapsed-time sync handles progression there)
+  if (process.env.VERCEL) return;
 
-  const currentIdx = ORDER_PROGRESSION.findIndex((s) => s.status === row.status);
+  stopOrderSimulation(orderId);
+  const order = await storeGetOrderById(orderId);
+  if (!order || order.status === 'DELIVERED' || order.status === 'CANCELLED') return;
+
+  const currentIdx = ORDER_PROGRESSION.findIndex((s) => s.status === order.status);
   const remainingSteps = ORDER_PROGRESSION.slice(currentIdx + 1);
   if (remainingSteps.length === 0) return;
 
@@ -60,7 +64,7 @@ export function scheduleOrderSimulation(orderId: string): void {
     const stepDelay = simulatorStepMsOverride !== null ? simulatorStepMsOverride : step.delayMs;
     cumulativeDelay += stepDelay;
     const timer = setTimeout(() => {
-      advanceOrderStatus(orderId, step.status, step.note);
+      void advanceOrderStatus(orderId, step.status, step.note);
     }, cumulativeDelay);
     timer.unref();
     timers.push(timer);
@@ -69,76 +73,75 @@ export function scheduleOrderSimulation(orderId: string): void {
   activeTimers.set(orderId, timers);
 }
 
-export function advanceOrderStatus(orderId: string, nextStatus: OrderStatus, note: string): OrderRecord | null {
-  const db = getDb();
-  const row = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as
-    | {
-        id: string;
-        user_id: string;
-        restaurant_id: string;
-        restaurant_name: string;
-        items_json: string;
-        subtotal: number;
-        delivery_fee: number;
-        total: number;
-        delivery_address: string;
-        eta_minutes: number;
-        status: OrderStatus;
-        status_history_json: string;
-        confirmation_id: string;
-        created_at: string;
-        updated_at: string;
-      }
-    | undefined;
-
-  if (!row) return null;
-  if (row.status === 'CANCELLED' || row.status === 'DELIVERED') {
+export async function advanceOrderStatus(orderId: string, nextStatus: OrderStatus, note: string): Promise<OrderRecord | null> {
+  const order = await storeGetOrderById(orderId);
+  if (!order) return null;
+  if (order.status === 'CANCELLED' || order.status === 'DELIVERED') {
     stopOrderSimulation(orderId);
     return null;
   }
 
   const now = new Date().toISOString();
-  const history: OrderStatusEvent[] = JSON.parse(row.status_history_json || '[]');
-  history.push({ status: nextStatus, timestamp: now, note });
-
-  db.prepare(`
-    UPDATE orders
-    SET status = ?, status_history_json = ?, updated_at = ?
-    WHERE id = ?
-  `).run(nextStatus, JSON.stringify(history), now, orderId);
+  const history = [...order.status_history, { status: nextStatus, timestamp: now, note }];
+  await storeUpdateOrderStatus(orderId, nextStatus, history, now);
 
   if (nextStatus === 'DELIVERED' || nextStatus === 'CANCELLED') {
     stopOrderSimulation(orderId);
   }
 
   const updated: OrderRecord = {
-    id: row.id,
-    user_id: row.user_id,
-    restaurant_id: row.restaurant_id,
-    restaurant_name: row.restaurant_name,
-    items: JSON.parse(row.items_json),
-    subtotal: row.subtotal,
-    delivery_fee: row.delivery_fee,
-    total: row.total,
-    delivery_address: row.delivery_address,
-    eta_minutes: row.eta_minutes,
+    ...order,
     status: nextStatus,
     status_history: history,
-    confirmation_id: row.confirmation_id,
-    created_at: row.created_at,
     updated_at: now,
   };
-
   emitOrderUpdate(updated);
   return updated;
 }
 
-export function resumePendingSimulations(): void {
-  const db = getDb();
-  const rows = db
-    .prepare("SELECT id FROM orders WHERE status NOT IN ('DELIVERED', 'CANCELLED')")
-    .all() as { id: string }[];
-  for (const r of rows) {
-    scheduleOrderSimulation(r.id);
+/**
+ * Syncs order status based on elapsed time since `created_at` so serverless
+ * deployments (like Vercel) still progress through all lifecycle stages cleanly.
+ */
+export async function syncOrderElapsedStatus(order: OrderRecord): Promise<OrderRecord> {
+  if (order.status === 'DELIVERED' || order.status === 'CANCELLED') return order;
+  const createdMs = new Date(order.created_at).getTime();
+  const elapsedMs = Date.now() - createdMs;
+  if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) return order;
+
+  const currentIdx = ORDER_PROGRESSION.findIndex((s) => s.status === order.status);
+  let cumulative = 0;
+  let targetIdx = -1;
+  for (let i = 0; i < ORDER_PROGRESSION.length; i++) {
+    const stepDelay = simulatorStepMsOverride !== null ? simulatorStepMsOverride : ORDER_PROGRESSION[i].delayMs;
+    cumulative += stepDelay;
+    if (elapsedMs >= cumulative) targetIdx = i;
+  }
+
+  if (targetIdx <= currentIdx) return order;
+
+  const history = [...order.status_history];
+  let lastTs = createdMs;
+  for (let i = currentIdx + 1; i <= targetIdx; i++) {
+    const stepDelay = simulatorStepMsOverride !== null ? simulatorStepMsOverride : ORDER_PROGRESSION[i].delayMs;
+    lastTs = Math.min(Date.now(), lastTs + stepDelay);
+    history.push({
+      status: ORDER_PROGRESSION[i].status,
+      timestamp: new Date(lastTs).toISOString(),
+      note: ORDER_PROGRESSION[i].note,
+    });
+  }
+
+  const nextStatus = ORDER_PROGRESSION[targetIdx].status;
+  const nowIso = new Date().toISOString();
+  await storeUpdateOrderStatus(order.id, nextStatus, history, nowIso);
+  return { ...order, status: nextStatus, status_history: history, updated_at: nowIso };
+}
+
+export async function resumePendingSimulations(): Promise<void> {
+  if (process.env.VERCEL) return;
+  const ids = await storeListPendingOrderIds();
+  for (const id of ids) {
+    await scheduleOrderSimulation(id);
   }
 }

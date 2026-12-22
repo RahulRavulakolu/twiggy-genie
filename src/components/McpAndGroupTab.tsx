@@ -13,6 +13,7 @@ export function McpAndGroupTab(props: {
   const [groupTitle, setGroupTitle] = useState(`${user.name}'s Team Order`);
   const [activeGroup, setActiveGroup] = useState<GroupOrder | null>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
   const mcpUrl = `${origin}/mcp`;
@@ -51,12 +52,20 @@ export function McpAndGroupTab(props: {
   };
 
   const handleImportGroup = async () => {
-    if (!activeGroup) return;
-    const res = await api.importGroup(token, activeGroup.id);
-    setImportMsg(
-      `Imported ${res.imported} item(s) to your cart.${res.skipped.length ? ` Skipped ${res.skipped.length} unsafe item(s) by guardrails.` : ''}`
-    );
-    onGroupImported();
+    if (!activeGroup || importing) return;
+    setImporting(true);
+    try {
+      const res = await api.importGroup(token, activeGroup.id);
+      setImportMsg(
+        `Imported ${res.imported} item(s) to your cart.${res.skipped.length ? ` Skipped ${res.skipped.length} unsafe item(s) by guardrails.` : ''}`
+      );
+      await handleRefreshGroup();
+      onGroupImported();
+    } catch (err) {
+      setImportMsg(err instanceof Error ? err.message : 'Failed to import group items');
+    } finally {
+      setImporting(false);
+    }
   };
 
   const shareUrl = activeGroup ? `${origin}/?group=${activeGroup.id}` : '';
@@ -199,9 +208,10 @@ export function McpAndGroupTab(props: {
                 <span className="font-mono text-xs font-bold">Group Total: ₹{activeGroup.total}</span>
                 <button
                   onClick={handleImportGroup}
-                  className="rounded-xl bg-orange-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-orange-700"
+                  disabled={importing || activeGroup.status === 'ORDERED'}
+                  className="rounded-xl bg-orange-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
                 >
-                  Import Safe Items to My Cart
+                  {activeGroup.status === 'ORDERED' ? 'Imported' : importing ? 'Importing...' : 'Import Safe Items to My Cart'}
                 </button>
               </div>
             )}

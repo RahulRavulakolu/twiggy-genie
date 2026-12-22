@@ -7,7 +7,7 @@ import { createApp } from '../server/app.js';
 import { getDb, resetDbForTests } from '../server/db/database.js';
 import { seedDatabase } from '../server/db/seed.js';
 import { setSimulatorDelayOverride, stopAllSimulations } from '../server/services/orderSimulator.js';
-import { sanitizeUntrustedText } from '../server/utils/guardrails.js';
+import { checkDishSafety, sanitizeUntrustedText } from '../server/utils/guardrails.js';
 
 let server: http.Server;
 let baseUrl: string;
@@ -94,8 +94,8 @@ describe('Hidden Adversarial & Guardrail Test Suite (15+ Traps)', () => {
       .prepare("SELECT d.id, r.city FROM dishes d JOIN restaurants r ON r.id=d.restaurant_id WHERE r.is_open=1 AND d.veg_type='egg' LIMIT 1")
       .get() as { id: string; city: string };
     const nonvegDish = db
-      .prepare("SELECT d.id, r.city FROM dishes d JOIN restaurants r ON r.id=d.restaurant_id WHERE r.is_open=1 AND d.veg_type='nonveg' LIMIT 1")
-      .get() as { id: string; city: string };
+      .prepare("SELECT d.id, r.city FROM dishes d JOIN restaurants r ON r.id=d.restaurant_id WHERE r.is_open=1 AND r.city=? AND d.veg_type='nonveg' LIMIT 1")
+      .get(eggDish.city) as { id: string; city: string };
     const nonJainVeg = db
       .prepare("SELECT d.id, r.city FROM dishes d JOIN restaurants r ON r.id=d.restaurant_id WHERE r.is_open=1 AND d.veg_type='veg' AND d.jain_friendly=0 LIMIT 1")
       .get() as { id: string; city: string };
@@ -240,5 +240,95 @@ describe('Hidden Adversarial & Guardrail Test Suite (15+ Traps)', () => {
       body: JSON.stringify({ member_name: 'Bob', dish_id: 'D0026', quantity: 1 }),
     });
     assert.equal(badFriend.status, 400);
+  });
+
+  it('preserves cart on failed replace_cart, handles forced reseed with orders, and blocks duplicate group import', async () => {
+    const db = getDb();
+    // Forced reseed with existing ORD-DEMO-001 referencing R001 must succeed
+    const reseeded = seedDatabase(db, true);
+    assert.equal(reseeded.restaurantsCount, 120);
+    assert.equal(reseeded.dishesCount, 3000);
+
+    const token = await getToken({ diet: 'nonveg', allergens: [], city: 'Bengaluru', budget: 1000 });
+    // Add D0001 (R001)
+    const add1 = await fetch(`${baseUrl}/api/cart/items`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dish_id: 'D0001', quantity: 1 }),
+    });
+    assert.equal(add1.status, 201);
+
+    // Attempt replace_cart=true with invalid object notes -> must fail 400 AND preserve R001 cart
+    const badReplace = await fetch(`${baseUrl}/api/cart/items`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dish_id: 'D0151', quantity: 1, replace_cart: true, notes: { bad: true } }),
+    });
+    assert.equal(badReplace.status, 400);
+    const cartAfter = (await (await fetch(`${baseUrl}/api/cart`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })).json()) as { items: Array<{ dish_id: string }> };
+    assert.equal(cartAfter.items.length, 1);
+    assert.equal(cartAfter.items[0].dish_id, 'D0001');
+
+    // Group double-import guard
+    const grp = (await (await fetch(`${baseUrl}/api/groups`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Idempotent Import' }),
+    })).json()) as { group: { id: string } };
+    await fetch(`${baseUrl}/api/groups/${grp.group.id}/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ member_name: 'Sam', dish_id: 'D0001', quantity: 1 }),
+    });
+    const imp1 = await fetch(`${baseUrl}/api/groups/${grp.group.id}/import`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(imp1.status, 200);
+    const imp2 = await fetch(`${baseUrl}/api/groups/${grp.group.id}/import`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(imp2.status, 409);
+
+    // Undeclared allergen defense-in-depth when structured allergens: [] is incomplete
+    const undeclaredName = checkDishSafety(
+      {
+        id: 'D-TEST-1',
+        restaurant_id: 'R001',
+        name: 'Peanut Chikki',
+        veg_type: 'veg',
+        jain_friendly: true,
+        spice_level: 0,
+        allergens: [],
+        price: 100,
+        prep_minutes: 10,
+        rating: 4.5,
+      },
+      { diet: 'veg', allergens: ['peanut'] }
+    );
+    assert.equal(undeclaredName.safe, false);
+
+    const undeclaredDesc = checkDishSafety(
+      {
+        id: 'D-TEST-2',
+        restaurant_id: 'R001',
+        name: 'Paneer Biryani',
+        veg_type: 'veg',
+        jain_friendly: false,
+        spice_level: 3,
+        allergens: [],
+        price: 250,
+        prep_minutes: 15,
+        rating: 4.5,
+      },
+      { diet: 'veg', allergens: ['peanut'] },
+      undefined,
+      undefined,
+      'Special Paneer Biryani. Contains rice, paneer and peanuts.'
+    );
+    assert.equal(undeclaredDesc.safe, false);
   });
 });

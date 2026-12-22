@@ -2,7 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { extractBearerToken, getUserByToken } from '../services/authService.js';
+import { extractBearerToken, resolveUserFromBearerToken } from '../services/authService.js';
 import {
   CommerceError,
   addToCart,
@@ -171,7 +171,7 @@ export function createTwiggyMcpServer(user: UserProfile): McpServer {
     },
     async (args) => {
       try {
-        const res = searchRestaurants(user, args);
+        const res = await searchRestaurants(user, args);
         return okResult(res);
       } catch (err) {
         return errResult(err);
@@ -203,7 +203,7 @@ export function createTwiggyMcpServer(user: UserProfile): McpServer {
     },
     async (args) => {
       try {
-        const res = getMenu(user, args.restaurant_id, {
+        const res = await getMenu(user, args.restaurant_id, {
           only_safe: args.only_safe,
           query: args.query,
           max_price: args.max_price,
@@ -239,10 +239,10 @@ export function createTwiggyMcpServer(user: UserProfile): McpServer {
     async (args) => {
       try {
         if (args.exact_quantity_mode) {
-          const cart = setCartItemQuantity(user, args.dish_id, args.quantity ?? 1);
+          const cart = await setCartItemQuantity(user, args.dish_id, args.quantity ?? 1);
           return okResult({ cart });
         }
-        const res = addToCart(user, {
+        const res = await addToCart(user, {
           dish_id: args.dish_id,
           quantity: args.quantity ?? 1,
           notes: args.notes,
@@ -266,7 +266,7 @@ export function createTwiggyMcpServer(user: UserProfile): McpServer {
     },
     async () => {
       try {
-        return okResult(viewCart(user) as unknown as Record<string, unknown>);
+        return okResult((await viewCart(user)) as unknown as Record<string, unknown>);
       } catch (err) {
         return errResult(err);
       }
@@ -304,7 +304,7 @@ export function createTwiggyMcpServer(user: UserProfile): McpServer {
     },
     async (args) => {
       try {
-        const preview = previewOrder(user, { delivery_address: args.delivery_address });
+        const preview = await previewOrder(user, { delivery_address: args.delivery_address });
         return okResult(preview as unknown as Record<string, unknown>);
       } catch (err) {
         return errResult(err);
@@ -329,7 +329,7 @@ export function createTwiggyMcpServer(user: UserProfile): McpServer {
     },
     async (args) => {
       try {
-        const order = placeOrder(user, {
+        const order = await placeOrder(user, {
           confirmation_id: args.confirmation_id,
           confirm_high_value: args.confirm_high_value,
         });
@@ -355,7 +355,7 @@ export function createTwiggyMcpServer(user: UserProfile): McpServer {
     },
     async (args) => {
       try {
-        const order = trackOrder(user, args.order_id);
+        const order = await trackOrder(user, args.order_id);
         return okResult({ order });
       } catch (err) {
         return errResult(err);
@@ -379,7 +379,7 @@ export function createTwiggyMcpServer(user: UserProfile): McpServer {
     },
     async (args) => {
       try {
-        const order = cancelOrder(user, args.order_id, args.reason);
+        const order = await cancelOrder(user, args.order_id, args.reason);
         return okResult({ order });
       } catch (err) {
         return errResult(err);
@@ -401,7 +401,7 @@ export async function handleMcpHttpRequest(req: Request, res: Response): Promise
     return;
   }
 
-  const user = getUserByToken(token);
+  const user = await resolveUserFromBearerToken(token);
   if (!user) {
     res.status(401).json({
       jsonrpc: '2.0',

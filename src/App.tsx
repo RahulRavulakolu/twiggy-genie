@@ -11,12 +11,14 @@ import {
   Send,
   Settings,
   ShieldCheck,
+  ShoppingBag,
   Sparkles,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api, getStoredToken, setStoredToken } from './api';
+import { firebaseLogout } from './firebase';
 import { AuthModal } from './components/AuthModal';
 import { CartAndOrdersPanel } from './components/CartAndOrdersPanel';
 import { ExploreMenuTab } from './components/ExploreMenuTab';
@@ -72,9 +74,11 @@ export function App() {
   const [pendingTool, setPendingTool] = useState<string | null>(null);
   const [voiceOutput, setVoiceOutput] = useState(false);
   const [listening, setListening] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
   const [llmConfig, setLlmConfig] = useState({ provider: 'gemini', apiKey: '', model: '' });
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const voiceStopRef = useRef<(() => void) | null>(null);
 
   const refreshWorkspace = async (t: string) => {
     const [meRes, cartRes, ordersRes, sugRes] = await Promise.all([
@@ -238,38 +242,243 @@ export function App() {
     }
   };
 
-  const toggleVoiceInput = () => {
+  const toggleVoiceInput = async () => {
+    if (listening && voiceStopRef.current) {
+      voiceStopRef.current();
+      return;
+    }
+
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setVoiceStatus('Microphone requires a secure context — open http://localhost:3000.');
+      return;
+    }
+
     const SpeechRec =
       (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown })
         .SpeechRecognition ||
       (window as unknown as { webkitSpeechRecognition?: new () => unknown }).webkitSpeechRecognition;
 
-    if (!SpeechRec) {
-      alert('Voice input requires Chrome or Edge Web Speech API.');
+    let stream: MediaStream | null = null;
+    let mediaRecorder: MediaRecorder | null = null;
+    let audioCtx: AudioContext | null = null;
+    let levelTimer: number | null = null;
+    let peakLevel = 0;
+    let micLabel = 'Default microphone';
+    const audioChunks: BlobPart[] = [];
+
+    // 1. Open mic stream to measure real audio level & record fallback audio for Whisper
+    if (navigator.mediaDevices?.getUserMedia) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        micLabel = stream.getAudioTracks()[0]?.label || 'Default microphone';
+
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          audioCtx = new AudioCtx();
+          const source = audioCtx.createMediaStreamSource(stream);
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 256;
+          source.connect(analyser);
+          const data = new Uint8Array(analyser.frequencyBinCount);
+          levelTimer = window.setInterval(() => {
+            analyser.getByteTimeDomainData(data);
+            let maxDev = 0;
+            for (let i = 0; i < data.length; i++) {
+              const dev = Math.abs(data[i] - 128);
+              if (dev > maxDev) maxDev = dev;
+            }
+            if (maxDev > peakLevel) peakLevel = maxDev;
+            setVoiceStatus(
+              maxDev > 3
+                ? `Listening on ${micLabel} (voice detected ✓) — click mic to send`
+                : `Listening on ${micLabel} — speak now (click mic to stop)`
+            );
+          }, 200);
+        }
+
+        if (typeof MediaRecorder !== 'undefined') {
+          mediaRecorder = new MediaRecorder(stream);
+          mediaRecorder.ondataavailable = (e) => {
+            if (e.data && e.data.size > 0) audioChunks.push(e.data);
+          };
+          mediaRecorder.start(250);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Microphone access denied';
+        setVoiceStatus(`Cannot access microphone: ${msg}`);
+        return;
+      }
+    }
+
+    if (!SpeechRec && !mediaRecorder) {
+      setVoiceStatus('Voice input requires Chrome or Edge Web Speech API / MediaRecorder.');
       return;
     }
 
-    const rec = new SpeechRec() as {
+    type SpeechResultEvent = {
+      results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal?: boolean }>;
+    };
+    interface SpeechRecognitionLike {
       lang: string;
+      continuous: boolean;
       interimResults: boolean;
-      onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
-      onerror: () => void;
+      maxAlternatives: number;
+      onresult: (e: SpeechResultEvent) => void;
+      onerror: (e: { error?: string }) => void;
       onend: () => void;
       start: () => void;
-    };
-    rec.lang = 'en-IN';
-    rec.interimResults = false;
-    setListening(true);
-    rec.onresult = (event) => {
-      const transcript = event.results[0]?.[0]?.transcript;
-      if (transcript) {
-        setInput(transcript);
-        void sendMessage(transcript);
+      stop: () => void;
+    }
+    let rec: SpeechRecognitionLike | null = null;
+
+    let finished = false;
+    let transcriptFromSpeech = '';
+
+    const cleanupMedia = () => {
+      if (levelTimer !== null) {
+        clearInterval(levelTimer);
+        levelTimer = null;
+      }
+      if (audioCtx) {
+        void audioCtx.close().catch(() => {});
+        audioCtx = null;
+      }
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+        stream = null;
       }
     };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
-    rec.start();
+
+    const transcribeRecordedAudio = async (): Promise<string | null> => {
+      if (!token || audioChunks.length === 0) return null;
+      const blob = new Blob(audioChunks, { type: mediaRecorder?.mimeType || 'audio/webm' });
+      if (blob.size < 800) return null;
+      setVoiceStatus('Transcribing voice audio...');
+      try {
+        const headers: Record<string, string> = {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': blob.type || 'audio/webm',
+        };
+        if (llmConfig.apiKey) {
+          headers['x-llm-key'] = llmConfig.apiKey;
+          headers['x-llm-provider'] = llmConfig.provider;
+        }
+        const resp = await fetch('/api/voice/transcribe', {
+          method: 'POST',
+          headers,
+          body: blob,
+        });
+        if (!resp.ok) return null;
+        const json = (await resp.json()) as { text?: string };
+        return json.text?.trim() || null;
+      } catch {
+        return null;
+      }
+    };
+
+    const finishSession = async (allowWhisperFallback: boolean, speechErrCode?: string) => {
+      if (finished) return;
+      finished = true;
+      voiceStopRef.current = null;
+      setListening(false);
+      try {
+        rec?.stop();
+      } catch {
+        // ignore
+      }
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        await new Promise<void>((resolve) => {
+          mediaRecorder!.onstop = () => resolve();
+          mediaRecorder!.stop();
+        });
+      }
+      cleanupMedia();
+
+      if (transcriptFromSpeech) {
+        setVoiceStatus(null);
+        setInput(transcriptFromSpeech);
+        void sendMessage(transcriptFromSpeech);
+        return;
+      }
+
+      if (allowWhisperFallback && peakLevel > 2) {
+        const whisperText = await transcribeRecordedAudio();
+        if (whisperText) {
+          setVoiceStatus(null);
+          setInput(whisperText);
+          void sendMessage(whisperText);
+          return;
+        }
+      }
+
+      if (peakLevel <= 2) {
+        setVoiceStatus(
+          `No audio signal from "${micLabel}" — check if mic is muted or select the active mic in Windows Sound settings.`
+        );
+      } else if (speechErrCode === 'network') {
+        setVoiceStatus('Web Speech network error and Whisper fallback unavailable.');
+      } else {
+        setVoiceStatus('No speech detected — try speaking a bit longer and click the mic icon to send.');
+      }
+    };
+
+    voiceStopRef.current = () => {
+      void finishSession(true);
+    };
+
+    setListening(true);
+    setVoiceStatus(`Listening on ${micLabel}... speak now`);
+
+    if (SpeechRec) {
+      const instance = new SpeechRec() as SpeechRecognitionLike;
+      rec = instance;
+      instance.lang = 'en-IN';
+      instance.continuous = true;
+      instance.interimResults = true;
+      instance.maxAlternatives = 1;
+
+      instance.onresult = (event) => {
+        let combined = '';
+        let hasFinal = false;
+        for (let i = 0; i < event.results.length; i++) {
+          const r = event.results[i];
+          combined += (r?.[0]?.transcript || '') + ' ';
+          if (r?.isFinal) hasFinal = true;
+        }
+        const cleaned = combined.trim();
+        if (!cleaned) return;
+        transcriptFromSpeech = cleaned;
+        setInput(cleaned);
+        if (hasFinal) {
+          void finishSession(false);
+        }
+      };
+
+      instance.onerror = (event) => {
+        const code = event?.error || 'unknown';
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          transcriptFromSpeech = '';
+          void finishSession(false, code);
+          setVoiceStatus('Microphone permission blocked — allow Microphone in Chrome site settings.');
+        } else if (code === 'no-speech' || code === 'network') {
+          void finishSession(true, code);
+        } else if (code !== 'aborted') {
+          void finishSession(true, code);
+        }
+      };
+
+      instance.onend = () => {
+        if (!finished) {
+          void finishSession(true);
+        }
+      };
+
+      try {
+        instance.start();
+      } catch {
+        // MediaRecorder + Whisper fallback still active
+      }
+    }
   };
 
   const handleResetChat = async () => {
@@ -335,6 +544,18 @@ export function App() {
             </button>
           </nav>
 
+          {cart && cart.item_count > 0 && (
+            <button
+              onClick={() => setTab('chat')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 px-3 py-1.5 text-xs font-semibold text-orange-800 hover:bg-orange-100 transition"
+              title="View Live Cart in Genie Chat"
+            >
+              <ShoppingBag className="h-3.5 w-3.5 text-orange-600" />
+              <span>Cart ({cart.item_count})</span>
+              <span className="font-mono">₹{cart.total}</span>
+            </button>
+          )}
+
           {/* Profile & Controls */}
           <div className="flex items-center gap-2">
             {user && (
@@ -380,6 +601,7 @@ export function App() {
             {user && (
               <button
                 onClick={() => {
+                  void firebaseLogout();
                   setStoredToken(null);
                   setToken(null);
                   setUser(null);
@@ -491,6 +713,19 @@ export function App() {
                 </div>
               )}
 
+              {voiceStatus && (
+                <div className="flex items-center justify-between border-t border-stone-200 bg-stone-50 px-4 py-1.5 text-xs text-stone-700">
+                  <span>{voiceStatus}</span>
+                  <button
+                    type="button"
+                    onClick={() => setVoiceStatus(null)}
+                    className="text-stone-400 hover:text-stone-700 font-semibold"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
               {/* Composer */}
               <form
                 onSubmit={(e) => {
@@ -544,7 +779,13 @@ export function App() {
                   const res = await api.clearCart(token);
                   setCart(res.cart);
                 }}
-                onQuickConfirm={() => void sendMessage('yes')}
+                onQuickConfirm={() => {
+                  if (lastAssistant?.awaiting_confirmation) {
+                    void sendMessage('yes');
+                  } else {
+                    void sendMessage('Preview my current cart so I can confirm and place the order');
+                  }
+                }}
                 onCancelOrder={async (orderId) => {
                   if (!token) return;
                   const res = await api.cancelOrder(token, orderId);
@@ -560,12 +801,15 @@ export function App() {
             <ExploreMenuTab
               token={token}
               user={user}
+              onOpenCart={() => setTab('chat')}
               onAddDish={async (dishId) => {
                 try {
                   const res = await api.addToCart(token, dishId, 1, false);
                   setCart(res.cart);
+                  return true;
                 } catch (err) {
                   alert(err instanceof Error ? err.message : 'Cannot add dish');
+                  return false;
                 }
               }}
             />
