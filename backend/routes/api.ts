@@ -388,7 +388,14 @@ apiRouter.post(
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(audioBuf)], { type: contentType }), `voice.${ext}`);
     form.append('model', provider === 'groq' ? 'whisper-large-v3-turbo' : 'whisper-1');
-    form.append('language', 'en');
+    const requestedLang = typeof req.headers['x-voice-lang'] === 'string' ? req.headers['x-voice-lang'] : '';
+    if (requestedLang === 'en' || requestedLang === 'hi') {
+      form.append('language', requestedLang);
+    }
+    form.append(
+      'prompt',
+      'Twiggy Genie food ordering in English, Hindi, and Hinglish: Hello, Namaste, नमस्ते, biryani, masala dosa, paneer, बिरयानी, पनीर, डोसा, तीखा, कम तीखा, दो प्लेट, हाँ, नहीं'
+    );
 
     const url =
       provider === 'groq'

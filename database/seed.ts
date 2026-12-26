@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import { getDb } from './database.js';
-import { normalizeCity } from '../utils/geo.js';
+import { normalizeCity } from '../backend/utils/geo.js';
 
 interface RawRestaurant {
   id: string;

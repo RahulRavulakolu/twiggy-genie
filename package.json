@@ -4,14 +4,14 @@
   "description": "Twiggy Genie: AI food ordering platform with Commerce API, remote Streamable HTTP MCP server, and streaming Genie web agent.",
   "type": "module",
   "scripts": {
-    "dev:server": "tsx watch server/index.ts",
+    "dev:server": "tsx watch backend/index.ts",
     "dev:web": "vite --port 5173",
     "dev": "concurrently -k \"npm run dev:server\" \"npm run dev:web\"",
     "build:server": "tsc -p tsconfig.server.json",
     "build:web": "tsx scripts/build_web.ts",
     "build": "npm run build:server && npm run build:web",
-    "start": "node dist/server/index.js",
-    "seed": "tsx server/db/seed.ts",
+    "start": "node dist/server/backend/index.js",
+    "seed": "tsx database/seed.ts",
     "seed:supabase": "tsx scripts/seed_supabase.ts",
     "test": "tsx --test tests/*.test.ts",
     "eval": "tsx scripts/run_evals.ts"
@@ -19,15 +19,18 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",
     "@supabase/supabase-js": "^2.121.0",
+    "@types/three": "^0.188.0",
     "bcryptjs": "^3.0.2",
     "cors": "^2.8.5",
     "dotenv": "^16.5.0",
     "express": "^5.1.0",
     "firebase": "^13.5.1",
-    "firebase-admin": "^14.7.0",
+    "framer-motion": "^15.0.3",
+    "jose": "^6.3.1",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "three": "^0.188.0",
     "zod": "^3.25.0"
   },
   "devDependencies": {

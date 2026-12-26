@@ -16,7 +16,7 @@ import {
   storeSetCartItemQuantity,
   storeUpdateOrderStatus,
   storeUpsertCartItem,
-} from '../db/store.js';
+} from '../../database/store.js';
 import type {
   CartItemDetailed,
   CartView,
@@ -700,49 +700,190 @@ export async function cancelOrder(user: UserProfile, orderId: string, reason?: s
   return updated;
 }
 
+type WeatherBucket = 'rainy' | 'hot' | 'cool' | 'clear';
+
+interface CityWeatherInfo {
+  condition: WeatherBucket;
+  temp_c: number;
+  label: string;
+  source: 'open-meteo' | 'fallback';
+}
+
+const WEATHER_CACHE = new Map<string, { expiresAt: number; data: CityWeatherInfo }>();
+
+function mapWmoToCondition(code: number, tempC: number): WeatherBucket {
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82) || (code >= 95 && code <= 99)) {
+    return 'rainy';
+  }
+  if (tempC >= 30) return 'hot';
+  if (tempC <= 22) return 'cool';
+  return 'clear';
+}
+
+async function fetchCityWeather(city: string): Promise<CityWeatherInfo | null> {
+  if (process.env.NODE_ENV === 'test' || process.env.DISABLE_WEATHER_API === '1') {
+    return null;
+  }
+  const coords = normalizeCity(city);
+  const key = coords.city.toLowerCase();
+  const cached = WEATHER_CACHE.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  try {
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${coords.lat}&longitude=${coords.lng}&current=temperature_2m,weather_code&timezone=Asia%2FKolkata`;
+    const resp = await fetch(url, { signal: AbortSignal.timeout(1500) });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as {
+      current?: { temperature_2m?: number; weather_code?: number };
+    };
+    const tempC = json.current?.temperature_2m;
+    const code = json.current?.weather_code;
+    if (typeof tempC !== 'number' || typeof code !== 'number') return null;
+
+    const condition = mapWmoToCondition(code, tempC);
+    const rounded = Math.round(tempC);
+    const desc =
+      condition === 'rainy'
+        ? 'Rainy'
+        : condition === 'hot'
+          ? 'Warm & Sunny'
+          : condition === 'cool'
+            ? 'Cool Breeze'
+            : 'Pleasant';
+    const data: CityWeatherInfo = {
+      condition,
+      temp_c: rounded,
+      label: `${desc} • ${rounded}°C in ${coords.city}`,
+      source: 'open-meteo',
+    };
+    WEATHER_CACHE.set(key, { expiresAt: Date.now() + 10 * 60 * 1000, data });
+    return data;
+  } catch {
+    return null;
+  }
+}
+
 export async function getPersonalizedSuggestions(user: UserProfile, hourOverride?: number): Promise<{
   time_of_day: string;
   weather_context: string;
+  weather_source: 'open-meteo' | 'time-fallback';
   past_usual: {
     restaurant_id: string;
     restaurant_name: string;
     dishes: { dish_id: string; name: string; price: number }[];
   } | null;
+  suggested_dishes: Array<{
+    dish_id: string;
+    name: string;
+    restaurant_id: string;
+    restaurant_name: string;
+    price: number;
+    eta_minutes: number;
+    reason: string;
+  }>;
   prompts: string[];
 }> {
-  const hour = hourOverride ?? new Date().getHours();
-  let timeOfDay = 'evening';
-  let weatherContext = 'Warm evening';
-  let contextualPrompts: string[] = [];
+  const istHour =
+    hourOverride ??
+    Number(
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Kolkata',
+        hour: 'numeric',
+        hour12: false,
+      }).format(new Date())
+    ) % 24;
 
-  if (hour >= 6 && hour < 11) {
-    timeOfDay = 'morning';
-    weatherContext = 'Fresh morning breeze';
-    contextualPrompts = [
-      'Light breakfast under ₹250 arriving in 25 mins',
-      'Hot filter coffee or masala dosa near me',
-    ];
-  } else if (hour >= 11 && hour < 16) {
+  const liveWeather = await fetchCityWeather(user.city);
+
+  let timeOfDay = 'dinner';
+  let fallbackWeather = 'Evening breeze';
+  let tagQueries: string[] = ['biryani', 'paneer', 'dosa'];
+
+  if (istHour >= 6 && istHour < 11) {
+    timeOfDay = 'breakfast';
+    fallbackWeather = 'Fresh morning (IST)';
+    tagQueries = ['dosa', 'idli', 'upma', 'vada'];
+  } else if (istHour >= 11 && istHour < 16) {
     timeOfDay = 'lunch';
-    weatherContext = 'Sunny afternoon';
-    contextualPrompts = [
-      'Quick lunch combo under ₹300 within 30 mins',
-      'High-rated biryani or thali near me',
-    ];
-  } else if (hour >= 16 && hour < 19) {
+    fallbackWeather = 'Afternoon (IST)';
+    tagQueries = ['biryani', 'thali', 'paneer', 'fried rice'];
+  } else if (istHour >= 16 && istHour < 19) {
     timeOfDay = 'snacks';
-    weatherContext = 'Light monsoon drizzle';
-    contextualPrompts = [
-      'Hot crispy street food or samosa chaat for rainy weather',
-      'Sweet dessert under ₹200',
-    ];
-  } else {
+    fallbackWeather = 'Evening snacks (IST)';
+    tagQueries = ['chaat', 'samosa', 'vada', 'gulab jamun'];
+  } else if (istHour >= 19 && istHour < 23) {
     timeOfDay = 'dinner';
-    weatherContext = 'Cool night';
-    contextualPrompts = [
-      'Spicy dinner under ₹300 arriving in 30 mins',
-      'Comfort North Indian dinner within my budget',
-    ];
+    fallbackWeather = 'Dinner hours (IST)';
+    tagQueries = ['biryani', 'paneer', 'noodles', 'dosa'];
+  } else {
+    timeOfDay = 'late-night';
+    fallbackWeather = 'Late night (IST)';
+    tagQueries = ['biryani', 'noodles', 'gulab jamun'];
+  }
+
+  // Override / enrich tags with live Open-Meteo weather condition
+  if (liveWeather?.condition === 'rainy') {
+    tagQueries = ['chaat', 'samosa', 'biryani', 'gulab jamun'];
+  } else if (liveWeather?.condition === 'hot') {
+    tagQueries = ['salad', 'custard', 'idli', 'dosa'];
+  } else if (liveWeather?.condition === 'cool') {
+    tagQueries = ['biryani', 'paneer', 'noodles', 'gulab jamun'];
+  }
+
+  const weatherContext = liveWeather ? liveWeather.label : fallbackWeather;
+  const weatherSource = liveWeather ? 'open-meteo' : 'time-fallback';
+
+  // Run tag queries through existing searchRestaurants so diet, allergen, open-status, and budget guardrails apply
+  const suggestedDishes: Array<{
+    dish_id: string;
+    name: string;
+    restaurant_id: string;
+    restaurant_name: string;
+    price: number;
+    eta_minutes: number;
+    reason: string;
+  }> = [];
+  const seenDishIds = new Set<string>();
+
+  for (const q of tagQueries) {
+    const res = await searchRestaurants(user, {
+      query: q,
+      max_price: user.budget,
+      limit: 5,
+    });
+    for (const r of res.restaurants) {
+      const exactMatches = (r.matching_dishes || []).filter((d) =>
+        d.name.toLowerCase().includes(q.toLowerCase())
+      );
+      if (exactMatches.length === 0) continue;
+      const d = exactMatches[0];
+      if (seenDishIds.has(d.id)) continue;
+      seenDishIds.add(d.id);
+      suggestedDishes.push({
+        dish_id: d.id,
+        name: d.name,
+        restaurant_id: r.id,
+        restaurant_name: r.name,
+        price: d.price,
+        eta_minutes: d.estimated_eta_minutes ?? r.eta_minutes,
+        reason: `${timeOfDay} • ${weatherContext}`,
+      });
+      if (suggestedDishes.length >= 4) break;
+    }
+    if (suggestedDishes.length >= 4) break;
+  }
+
+  const contextualPrompts: string[] = suggestedDishes
+    .slice(0, 2)
+    .map((d) => `Order ${d.name} from ${d.restaurant_name} (₹${d.price})`);
+
+  if (contextualPrompts.length === 0) {
+    contextualPrompts.push(
+      `Quick ${timeOfDay} under ₹${Math.min(user.budget, 300)} within 30 mins`,
+      `High-rated ${user.diet} dish in ${user.city}`
+    );
   }
 
   const pastOrders = (await listOrders(user, 5)).filter((o) => o.status !== 'CANCELLED');
@@ -771,7 +912,9 @@ export async function getPersonalizedSuggestions(user: UserProfile, hourOverride
   return {
     time_of_day: timeOfDay,
     weather_context: weatherContext,
+    weather_source: weatherSource,
     past_usual: pastUsual,
+    suggested_dishes: suggestedDishes,
     prompts: contextualPrompts,
   };
 }

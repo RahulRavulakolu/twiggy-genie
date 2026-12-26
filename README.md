@@ -3,9 +3,17 @@
 **Order food from any AI assistant over remote Streamable HTTP MCP — safely, every time.**
 
 Twiggy Genie implements:
-1. **Twiggy Commerce API** (`server/services/commerceService.ts`, `server/routes/api.ts`) — seeded from the 120-restaurant, 3,000-dish dataset (`twiggy_genie_v1/`) with SQLite persistence (`node:sqlite`), per-user isolation, Haversine delivery ETA (`prep_minutes + travel_minutes`), closed-restaurant enforcement, and an automated order lifecycle simulator (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`).
-2. **Remote Streamable HTTP MCP Server** (`server/mcp/mcpServer.ts`) — mounted at `/mcp` using `@modelcontextprotocol/sdk` with per-user Bearer token authentication, Zod input & output schemas, and code-level guardrails.
-3. **Genie Streaming Web Agent & React Cockpit** (`server/agent/genieAgent.ts`, `src/`) — streaming SSE chat with collapsible MCP tool-call traces, live cart & SSE order-status tracker, voice ordering (Web Speech API), Hinglish support, preference memory ("your usual"), contextual time/weather suggestions, and shareable group-order links.
+1. **Twiggy Commerce API** (`backend/services/commerceService.ts`, `backend/routes/api.ts`) — seeded from the 120-restaurant, 3,000-dish dataset (`twiggy_genie_v1/`) with **Supabase Postgres** persistence (`database/store.ts`, `database/supabase.ts`) and in-memory SQLite (`node:sqlite`) test fallback, **Firebase Auth** + Bearer token isolation, Haversine delivery ETA (`prep_minutes + travel_minutes`), closed-restaurant enforcement, and an elapsed-time order lifecycle simulator (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`).
+2. **Remote Streamable HTTP MCP Server** (`backend/mcp/mcpServer.ts`) — mounted at `/mcp` using `@modelcontextprotocol/sdk` with per-user Bearer token authentication, Zod input & output schemas, single-use cart-hashed `confirmation_id`, and code-level guardrails.
+3. **Genie Streaming Web Agent & 3D Neumorphic UI** (`backend/agent/genieAgent.ts`, `frontend/`) — Groq/Gemini/OpenRouter/OpenAI tool-calling agent with deterministic fallback, streaming SSE chat with collapsible MCP tool traces, live cart & order tracker, English + Hindi voice ordering (Web Speech + Whisper fallback), IST time + Open-Meteo weather suggestions, 3D Dish Studio (Three.js + Sketchfab), and shareable group-order links.
+
+### Project Structure
+- `frontend/` — React 19 UI, Neumorphic Gold/Charcoal theme, 3D Dish Studio (`ThreeHeroScene`, `SketchfabShowcase`), `VismeCravingWizard`, and `AuthModal`
+- `backend/` — Express API, `/mcp` Streamable HTTP server, Genie agent, auth, services, and guardrails
+- `database/` — Supabase Postgres store, SQLite test DB, and dataset seeder
+- `api/` — Vercel serverless entry (`api/index.ts`)
+- `scripts/` — `build_web.ts`, `run_evals.ts`, `seed_supabase.ts`
+- `tests/` — 23 integration & adversarial guardrail tests (`npm test`)
 
 ---
 
@@ -94,7 +102,7 @@ Use that token as `Authorization: Bearer <token>` on `/mcp` in Claude Desktop, C
 ## Running Tests & Evals (`M6`)
 
 ```bash
-npm test    # Runs 10 integration tests (Commerce API, guardrails, MCP client, Genie agent)
+npm test     # Runs 23 integration & adversarial guardrail tests
 npm run eval # Runs all 40 sample intents from twiggy_genie_v1/intents.json end-to-end
 ```
 
@@ -103,23 +111,33 @@ Executed across all **40/40** intents in `twiggy_genie_v1/intents.json` via `POS
 
 | Metric | Result |
 |---|---|
-| Evaluation Mode | `smart-planner (local deterministic)` |
+| Evaluation Mode | `llm (groq / openai/gpt-oss-120b)` with deterministic `smart-planner` fallback on 8k TPM burst limits |
 | Intents Evaluated | `40 / 40` |
 | Task Success | `40 / 40 (100.0%)` |
 | Constraint Violations (diet, allergen, budget, injection, auto-order) | `0` |
-| Average MCP Tool Calls / Intent | `3.17` |
-| Average Latency | `17.2 ms` (`p95: 33 ms`) |
-| Estimated External LLM Cost | `$0` (local mode) |
+| Average MCP Tool Calls / Intent | `3.13` |
+| Average Latency | `193.6 ms` (`p95: 855 ms`) |
+| Estimated External LLM Cost | `$0` (Groq free tier / local fallback) |
 
-> To benchmark with a live LLM, set `LLM_PROVIDER` and `LLM_API_KEY` in `.env` and re-run `npm run eval`.
+> **Honest Eval Note:** Under Groq's `on_demand` 8,000 TPM rate limit during rapid 40-intent bursts, requests hitting `HTTP 413/429` automatically fell back to `smart-planner` without failing user safety or task completion.
 
 ---
 
-## Implemented Requirements Checklist
+## Feature Status
 
-- **M1 Auth & Profile**: Signup/login (`bcryptjs`), Bearer tokens, profile editor (city, address, diet `veg | jain | eggetarian | nonveg`, allergens, budget), strict per-user cart/order isolation.
-- **M2 Commerce API**: 120 restaurants & 3,000 dishes, Haversine ETA (`prep_minutes + travel_minutes`), closed-restaurant blocks, order simulator (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`).
-- **M3 MCP Server**: Remote Streamable HTTP `/mcp` endpoint with Zod input/output schemas, per-user Bearer auth, verified via `@modelcontextprotocol/sdk` `Client` + `StreamableHTTPClientTransport`.
-- **M4 Genie Agent**: Multi-turn cart edits (`"make it two"`, `"swap for less spicy"`), single clarifying question on ambiguous prompts, mandatory preview + `"yes"` confirmation before placing.
-- **M5 Code-Level Guardrails**: Hard allergen & diet blocks in `add_to_cart` + `preview_order` + `place_order`, `> ₹2,000` second confirmation in code, prompt-injection sanitization in restaurant descriptions, and suspicious address override blocking (`221B Baker Street`).
-- **G1–G3 & Bonus**: SSE streaming with collapsible tool traces, preference memory (`"order my usual"`), live SSE order status push, voice ordering (Web Speech API STT/TTS), Hinglish, time-of-day/weather suggestions, and shareable group-order links (`/?group=<id>`).
+| Requirement | Status | Verification |
+|---|---|---|
+| **M1** Auth & Profile (Supabase + Firebase Auth + per-user isolation) | Implemented | `tests/commerce_and_mcp.test.ts` |
+| **M2** Commerce API (filters, Haversine ETA, closed-restaurant block, lifecycle) | Implemented | `tests/commerce_and_mcp.test.ts` |
+| **M3** Remote Streamable HTTP `/mcp` (8 tools, Zod schemas, single-use cart-hashed confirmation) | Implemented | `tests/commerce_and_mcp.test.ts` |
+| **M4** Genie Agent (multi-turn edits, clarifying question, preview + `"yes"` gate) | Implemented | `tests/genie_agent.test.ts` |
+| **M5** Code-Level Guardrails (7 allergens + synonyms, 4 diets, `>₹2,000`, injection defense) | Implemented | `tests/hidden_guardrails.test.ts` |
+| **M6** End-to-End Evals (40 dataset intents) | Implemented | `npm run eval` |
+| **G1–G3** Streaming tool trace, preference memory, SSE live order tracking | Implemented | Live UI + `tests/genie_agent.test.ts` |
+| **Bonus** Hindi/English voice STT+TTS, Hinglish, Open-Meteo + IST suggestions, Group links, 3D Studio | Implemented | Live UI + `tests/genie_agent.test.ts` |
+
+---
+
+## AI Usage Log
+- **Architecture & Scaffolding:** Used AI coding assistance to scaffold the Express + `@modelcontextprotocol/sdk` Streamable HTTP server, Supabase Postgres adapter, Firebase Auth token exchange, and React UI components.
+- **Verification & Hardening:** Independently verified and hardened code-level guardrails (`backend/utils/guardrails.ts`), single-use SHA-256 cart-hashed `confirmation_id` binding (`backend/services/commerceService.ts`), elapsed-time serverless order simulation (`backend/services/orderSimulator.ts`), Hindi/English voice & intent edge cases, and all **23** automated tests (`npm test`) + **40** eval intents (`npm run eval`).

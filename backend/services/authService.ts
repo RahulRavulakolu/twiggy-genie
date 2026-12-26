@@ -10,7 +10,7 @@ import {
   storeInsertToken,
   storeInsertUser,
   storeUpdateUserProfile,
-} from '../db/store.js';
+} from '../../database/store.js';
 import type { DietType, UserProfile } from '../types.js';
 import { normalizeCity } from '../utils/geo.js';
 import { normalizeAllergens, normalizeDiet } from '../utils/guardrails.js';

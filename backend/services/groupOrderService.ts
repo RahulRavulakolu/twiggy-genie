@@ -8,7 +8,7 @@ import {
   storeListRestaurantsByCity,
   storeMarkGroupOrdered,
   storeUpdateGroupOrderItems,
-} from '../db/store.js';
+} from '../../database/store.js';
 import type { UserProfile } from '../types.js';
 import { sanitizeUntrustedText } from '../utils/guardrails.js';
 import { addToCart, CommerceError, getMenu } from './commerceService.js';

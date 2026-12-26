@@ -3,11 +3,11 @@ import http from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { createApp } from '../server/app.js';
-import { getDb, resetDbForTests } from '../server/db/database.js';
-import { seedDatabase } from '../server/db/seed.js';
-import { setSimulatorDelayOverride, stopAllSimulations } from '../server/services/orderSimulator.js';
-import { checkDishSafety, sanitizeUntrustedText } from '../server/utils/guardrails.js';
+import { createApp } from '../backend/app.js';
+import { getDb, resetDbForTests } from '../database/database.js';
+import { seedDatabase } from '../database/seed.js';
+import { setSimulatorDelayOverride, stopAllSimulations } from '../backend/services/orderSimulator.js';
+import { checkDishSafety, sanitizeUntrustedText } from '../backend/utils/guardrails.js';
 
 let server: http.Server;
 let baseUrl: string;

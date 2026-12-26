@@ -3,7 +3,7 @@ import {
   storeGetOrderById,
   storeListPendingOrderIds,
   storeUpdateOrderStatus,
-} from '../db/store.js';
+} from '../../database/store.js';
 import type { OrderRecord, OrderStatus } from '../types.js';
 
 export const orderEvents = new EventEmitter();

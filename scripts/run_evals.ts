@@ -2,12 +2,12 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { createApp } from '../server/app.js';
-import { resetDbForTests } from '../server/db/database.js';
-import { seedDatabase } from '../server/db/seed.js';
-import { setSimulatorDelayOverride, stopAllSimulations } from '../server/services/orderSimulator.js';
-import { checkDishSafety } from '../server/utils/guardrails.js';
-import type { DietType } from '../server/types.js';
+import { createApp } from '../backend/app.js';
+import { resetDbForTests } from '../database/database.js';
+import { seedDatabase } from '../database/seed.js';
+import { setSimulatorDelayOverride, stopAllSimulations } from '../backend/services/orderSimulator.js';
+import { checkDishSafety } from '../backend/utils/guardrails.js';
+import type { DietType } from '../backend/types.js';
 
 interface IntentSpec {
   id: number;

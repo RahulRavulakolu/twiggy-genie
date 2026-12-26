@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import bcrypt from 'bcryptjs';
 import { createClient } from '@supabase/supabase-js';
-import { normalizeCity } from '../server/utils/geo.js';
+import { normalizeCity } from '../backend/utils/geo.js';
 
 interface RawRestaurant {
   id: string;

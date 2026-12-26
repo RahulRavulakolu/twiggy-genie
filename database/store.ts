@@ -10,8 +10,8 @@ import type {
   Restaurant,
   ToolTraceItem,
   UserProfile,
-} from '../types.js';
-import { normalizeAllergens, normalizeDiet } from '../utils/guardrails.js';
+} from '../backend/types.js';
+import { normalizeAllergens, normalizeDiet } from '../backend/utils/guardrails.js';
 
 export function usingSupabase(): boolean {
   return isSupabaseConfigured() && !isTestSqliteMode();

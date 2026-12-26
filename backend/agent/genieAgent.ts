@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { storeGetChatHistory, storeSaveChatTurn } from '../db/store.js';
-import { listOrders, viewCart } from '../services/commerceService.js';
+import { storeGetChatHistory, storeSaveChatTurn } from '../../database/store.js';
+import { getPersonalizedSuggestions, listOrders, viewCart } from '../services/commerceService.js';
 import type { OrderPreview, ToolTraceItem, UserProfile } from '../types.js';
 import { normalizeAllergen } from '../utils/guardrails.js';
 
@@ -228,7 +228,15 @@ export async function runGenieTurn(params: {
       (apiKey ? 'gemini' : undefined);
 
     let result: AgentTurnResult;
-    if (apiKey && provider) {
+    if (isGreetingOrSmallTalk(params.message)) {
+      const isHindi = hasDevanagari(params.message);
+      const dietLabel = params.user.diet === 'jain' ? 'Jain' : params.user.diet === 'veg' ? 'vegetarian' : params.user.diet;
+      const greetReply = isHindi
+        ? `नमस्ते **${params.user.name}**! मैं **Genie** हूँ। बताइए **${params.user.city}** में आप आज क्या खाना पसंद करेंगे? (जैसे मसाला डोसा, बिरयानी, पनीर, या कुछ तीखा ₹300 के अंदर) — मैं आपकी **${dietLabel}** डाइट और एलर्जी का पूरा ध्यान रखूँगा।`
+        : `Hello **${params.user.name}**! I'm **Genie**, your Twiggy assistant. What would you like to order in **${params.user.city}** today (e.g. spicy dosa under ₹300, biryani, or a dessert)? I'll keep everything safe for your **${dietLabel}** profile.`;
+      await emitStreamedText(greetReply, params.callbacks?.onToken);
+      result = buildResult(greetReply, runner, 'smart-planner', 'twiggy-planner-v1', true, false, false, undefined, null, start);
+    } else if (apiKey && provider) {
       try {
         result = await runWithLlm({
           user: params.user,
@@ -318,17 +326,87 @@ const CUISINE_KEYWORDS: Record<string, string> = {
   pav: 'Street Food',
 };
 
-const HINGLISH_CONFIRM = /^(yes|y|yeah|yep|yup|confirm|ok|okay|sure|haan|ha|han|ji|kar do|kardo|place order|place it|order karo|bhejo|go ahead|do it|proceed|theek hai|done)[!.\s]*$/i;
-const HINGLISH_HIGH_VALUE_CONFIRM = /(yes.*confirm|confirm.*yes|yes.*sure|haan.*confirm|yes.*place|confirm|\byes\b)/i;
-const HINGLISH_CANCEL_CART = /^(no|nope|nah|cancel|mat karo|ruko|stop|clear cart|nevermind)[!.\s]*$/i;
+const HINGLISH_CONFIRM = /^(yes|y|yeah|yep|yup|confirm|ok|okay|sure|haan|ha|han|ji|kar do|kardo|place order|place it|order karo|bhejo|go ahead|do it|proceed|theek hai|done|हाँ|हां|जी|जी हाँ|ठीक है|कर दो|ऑर्डर करो|ऑर्डर कर दो|भेजो|कन्फर्म|पक्का)[!.\s।]*$/i;
+const HINGLISH_HIGH_VALUE_CONFIRM = /(yes.*confirm|confirm.*yes|yes.*sure|haan.*confirm|yes.*place|confirm|\byes\b|हाँ|हां|कन्फर्म|ऑर्डर कर दो)/i;
+const HINGLISH_CANCEL_CART = /^(no|nope|nah|cancel|mat karo|ruko|stop|clear cart|nevermind|नहीं|नही|रुको|कैंसल|मत करो|बंद करो|रद्द करो)[!.\s।]*$/i;
+
+const HINDI_TO_LATIN_REPLACEMENTS: Array<[RegExp, string]> = [
+  [/कर\s*दो|करदो/g, 'please'],
+  [/दे\s*दो|भेज\s*दो|डाल\s*दो/g, 'give'],
+  [/निकाल\s*दो|हटा\s*दो|कम\s*कर\s*दो/g, 'remove'],
+  [/निकालो|निकाल|हटाओ|हटा|कम\s*करो|कम\s*कर/g, 'remove'],
+  [/italy\s+sambar|idly\s+sambar/gi, 'idli sambar'],
+  [/सांभर|सांबर/g, 'sambar'],
+  [/पीस|पीसेस/g, 'pieces'],
+  [/में\s*से/g, 'from'],
+  [/बिरयानी/g, 'biryani'],
+  [/पनीर/g, 'paneer'],
+  [/मसाला डोसा/g, 'masala dosa'],
+  [/डोसा/g, 'dosa'],
+  [/इडली/g, 'idli'],
+  [/उपमा/g, 'upma'],
+  [/वड़ा|वडा/g, 'vada'],
+  [/समोसा/g, 'samosa'],
+  [/चाट/g, 'chaat'],
+  [/नूडल्स/g, 'noodles'],
+  [/मंचूरियन/g, 'manchurian'],
+  [/गुलाब जामुन/g, 'gulab jamun'],
+  [/रसमलाई/g, 'rasmalai'],
+  [/थाली/g, 'thali'],
+  [/सलाद/g, 'salad'],
+  [/मिठाई|मीठा/g, 'dessert'],
+  [/साउथ इंडियन/g, 'south indian'],
+  [/नॉर्थ इंडियन/g, 'north indian'],
+  [/चाइनीज|चाइनीज़/g, 'chinese'],
+  [/बहुत तीखा|ज़्यादा तीखा|ज्यादा तीखा/g, 'very spicy'],
+  [/कम तीखा|हल्का/g, 'less spicy'],
+  [/तीखा|मसालेदार/g, 'spicy'],
+  [/शाकाहारी|वेज/g, 'veg'],
+  [/जैन/g, 'jain'],
+  [/मूंगफली/g, 'peanut'],
+  [/डेयरी|दूध/g, 'dairy'],
+  [/अंडा|अंडे/g, 'egg'],
+  [/बिना/g, 'no'],
+  [/मिनट/g, 'min'],
+  [/रुपये|रुपए/g, 'rs'],
+  [/बजट/g, 'my budget'],
+  [/एक/g, '1'],
+  [/दो/g, '2'],
+  [/तीन/g, '3'],
+  [/चार/g, '4'],
+  [/पांच|पाँच/g, '5'],
+  [/दस/g, '10'],
+  [/प्लेट/g, 'plates'],
+  [/कार्ट|कार्ड/g, 'cart'],
+  [/ऐड|एड|डालो|जोड़ो|डाल/g, 'add'],
+];
+
+function normalizeHindiText(text: string): string {
+  let out = text.toLowerCase().trim();
+  for (const [pattern, rep] of HINDI_TO_LATIN_REPLACEMENTS) {
+    out = out.replace(pattern, ` ${rep} `);
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function hasDevanagari(text: string): boolean {
+  return /[\u0900-\u097F]/.test(text);
+}
+
+function isGreetingOrSmallTalk(text: string): boolean {
+  const clean = text.toLowerCase().trim().replace(/[!.,?।]+$/g, '').trim();
+  return /^(hi|hii|hello|helo|hey|heyy|namaste|namaskar|good morning|good afternoon|good evening|how are you|who are you|what can you do|help|thanks|thank you|shukriya|dhanyawad|kaise ho|kya haal|हैलो|हेलो|नमस्ते|नमस्कार|हाय|कैसे हो|धन्यवाद|शुक्रिया|मदद)(\s+(genie|twinkie|twiggy|bhai|bro|ji|जी))?$/i.test(
+    clean
+  );
+}
 
 function parseIntentSignals(text: string, user: UserProfile) {
-  const lower = text.toLowerCase().trim();
+  const lower = normalizeHindiText(text);
 
-  // Budget extraction ("under 300", "below 150", "within 400", "within my budget")
+  // Budget extraction ("under 300", "below 150", "within 400", "within my budget", "300 के अंदर")
   let maxPrice: number | undefined;
   const priceMatch = lower.match(/(?:under|below|less than|within|max|upto|up to|budget|₹|rs\.?)\s*(\d{2,5})/i) ||
-    lower.match(/(\d{2,5})\s*(?:ke andar|tak|or less|max)/i);
+    lower.match(/(\d{2,5})\s*(?:ke andar|tak|or less|max|rs|के अंदर|से कम|तक)/i);
   if (priceMatch) {
     maxPrice = Number(priceMatch[1]);
   } else if (/\b(my budget|within budget|under budget|in budget|on a budget)\b/i.test(lower)) {
@@ -391,7 +469,9 @@ function parseIntentSignals(text: string, user: UserProfile) {
   const dishKeywords = [
     'chicken biryani', 'paneer biryani', 'biryani', 'prawn curry', 'egg fried rice',
     'fried rice', 'masala dosa', 'dosa', 'idli', 'upma', 'vada', 'paneer', 'manchurian',
-    'noodles', 'custard', 'gulab jamun', 'halwa', 'chaat', 'samosa', 'salad', 'thali',
+    'noodles', 'custard', 'gulab jamun', 'rasmalai', 'kheer', 'halwa', 'kulfi', 'ice cream',
+    'lassi', 'chai', 'tea', 'coffee', 'chaat', 'samosa', 'salad', 'thali', 'roti', 'naan',
+    'paratha', 'dal', 'chole', 'rajma', 'rice',
   ];
   for (const dk of dishKeywords) {
     if (lower.includes(dk)) {
@@ -400,13 +480,21 @@ function parseIntentSignals(text: string, user: UserProfile) {
     }
   }
 
-  // Specific restaurant name ("from Spice House 7", "from Chaat Hub 1"), ignoring generic phrases like "from any cafe nearby"
-  const restMatch = text.match(/\bfrom\s+([A-Za-z0-9\s'&-]{3,35}?)(?:,|$|\bwhatever\b|\bplease\b)/i);
+  const isAddToCartOnly =
+    /\b(add\b.*\bcart|add to cart|put in cart|cart mein|cart me|add kar)\b/i.test(lower) &&
+    !/\b(place|checkout|order now|buy now)\b/i.test(lower);
+
+  // Specific restaurant name ("from Spice House 7", or standalone "Chaat Hub 1")
+  const restMatch =
+    text.match(/\bfrom\s+([A-Za-z0-9\s'&-]{3,35}?)(?:,|$|\bwhatever\b|\bplease\b|\bmenu\b|\bdishes\b)/i) ||
+    (!/\b(under|below|within|order|add|remove|biryani|dosa|paneer|idli|dishes|menu|list|all|pieces|plates|min|mins)\b/i.test(text)
+      ? text.trim().match(/^([A-Za-z][A-Za-z\s'&-]{2,30}\s+\d{1,3})$/)
+      : null);
   const rawRestQuery = restMatch ? restMatch[1].trim() : undefined;
   const restaurantQuery =
     rawRestQuery &&
-    !/^(any|some|a|the|nearby|local)\b/i.test(rawRestQuery) &&
-    !/\b(cafes?|restaurants?|places?|shops?|nearby)\b/i.test(rawRestQuery)
+    !/^(any|some|a|the|nearby|local|all|every|each)\b/i.test(rawRestQuery) &&
+    !/\b(cafes?|restaurants?|places?|shops?|nearby|dishes|menu|items)\b/i.test(rawRestQuery)
       ? rawRestQuery
       : undefined;
 
@@ -423,11 +511,12 @@ function parseIntentSignals(text: string, user: UserProfile) {
     cuisine,
     dishQuery,
     restaurantQuery,
+    isAddToCartOnly,
   };
 }
 
 function isAmbiguousRequest(text: string): boolean {
-  const clean = text.toLowerCase().trim().replace(/[.!?]+$/, '');
+  const clean = text.toLowerCase().trim().replace(/[.!?।]+$/, '');
   const ambiguousExact = new Set([
     'something nice',
     'something good',
@@ -445,9 +534,18 @@ function isAmbiguousRequest(text: string): boolean {
     'dinner',
     'breakfast',
     'snacks',
+    'कुछ अच्छा',
+    'कुछ खाना है',
+    'भूख लगी है',
+    'खाना ऑर्डर करो',
+    'कुछ भी',
+    'खाना',
+    'लंच',
+    'डिनर',
+    'नाश्ता',
   ]);
   if (ambiguousExact.has(clean)) return true;
-  if (clean.split(/\s+/).length <= 3 && /^(something|anything|recommend|suggest|kuch)\b/.test(clean)) {
+  if (clean.split(/\s+/).length <= 3 && /^(something|anything|recommend|suggest|kuch|कुछ)\b/.test(clean)) {
     return true;
   }
   return false;
@@ -464,6 +562,7 @@ async function runWithSmartPlanner(ctx: {
   const { user, message, state, runner, callbacks, startTime } = ctx;
   const trimmed = message.trim();
   const lower = trimmed.toLowerCase();
+  const normLower = normalizeHindiText(trimmed);
 
   let reply = '';
   let askedClarifying = false;
@@ -694,6 +793,68 @@ async function runWithSmartPlanner(ctx: {
     return buildResult(reply, runner, 'smart-planner', 'twiggy-planner-v1', askedClarifying, awaitingConfirmation, false, undefined, preview, startTime);
   }
 
+  // Case 3b: Remove / Decrease items from cart ("remove 1 piece of idli sambar", "मेरे कार्ट में से इडली सांभर एक पीस निकालो")
+  if (
+    /\b(remove|delete|reduce|decrease|minus|drop|nikalo|hatao|kam karo)\b/i.test(normLower) &&
+    !/\bcancel\b.*\border\b/i.test(normLower)
+  ) {
+    const cartRes = await runner.call('view_cart', {});
+    const cart = cartRes.data as {
+      items: Array<{ dish_id: string; name: string; quantity: number; unit_price: number }>;
+    };
+    const isHindi = hasDevanagari(trimmed);
+    if (!cart.items || cart.items.length === 0) {
+      askedClarifying = true;
+      reply = isHindi
+        ? `आपका कार्ट अभी खाली है — हटाने के लिए कोई आइटम नहीं है।`
+        : `Your cart is currently empty — there are no items to remove.`;
+      await emitStreamedText(reply, callbacks?.onToken);
+      return buildResult(reply, runner, 'smart-planner', 'twiggy-planner-v1', true, false, false, undefined, null, startTime);
+    }
+
+    const signals = parseIntentSignals(trimmed, user);
+    const removeAll = /\b(all|everything|clear|entire|सारा|पूरा|सब)\b/i.test(normLower);
+    const targetItem =
+      cart.items.find((it) => {
+        const words = it.name.toLowerCase().split(/\W+/).filter((w) => w.length >= 3);
+        return (signals.dishQuery && it.name.toLowerCase().includes(signals.dishQuery)) || words.some((w) => normLower.includes(w));
+      }) || (cart.items.length === 1 ? cart.items[0] : undefined);
+
+    if (!targetItem) {
+      askedClarifying = true;
+      reply = isHindi
+        ? `आपके कार्ट में ${cart.items.map((i) => `**${i.name}**`).join(', ')} है। इनमें से किसे हटाना है?`
+        : `You have ${cart.items.map((i) => `**${i.name}**`).join(', ')} in your cart. Which item would you like to remove?`;
+      await emitStreamedText(reply, callbacks?.onToken);
+      return buildResult(reply, runner, 'smart-planner', 'twiggy-planner-v1', true, false, false, undefined, null, startTime);
+    }
+
+    const removeQty = removeAll ? targetItem.quantity : Math.max(1, signals.quantity);
+    const newQty = Math.max(0, targetItem.quantity - removeQty);
+    await runner.call('add_to_cart', {
+      dish_id: targetItem.dish_id,
+      quantity: newQty,
+      exact_quantity_mode: true,
+    });
+    state.pending_confirmation_id = null;
+    state.pending_preview = null;
+    state.high_value_warned = false;
+
+    const updatedRes = await runner.call('view_cart', {});
+    const updated = updatedRes.data as { total?: number; item_count?: number };
+    if (newQty === 0) {
+      reply = isHindi
+        ? `आपके कार्ट से **${targetItem.name}** हटा दिया गया है।`
+        : `Removed **${targetItem.name}** from your cart.`;
+    } else {
+      reply = isHindi
+        ? `आपके कार्ट से **${removeQty}× ${targetItem.name}** निकाल दिया है (अब **${newQty}×** बाकी, कुल **₹${updated.total ?? 0}**)।`
+        : `Removed **${removeQty}× ${targetItem.name}** from your cart (**${newQty}×** remaining, total **₹${updated.total ?? 0}**).`;
+    }
+    await emitStreamedText(reply, callbacks?.onToken);
+    return buildResult(reply, runner, 'smart-planner', 'twiggy-planner-v1', false, false, false, undefined, null, startTime);
+  }
+
   // Case 4: "My usual" preference memory (G2)
   if (/\b(usual|same as last time|reorder|mera usual)\b/i.test(lower)) {
     const pastOrders = (await listOrders(user, 5)).filter((o) => o.status !== 'CANCELLED');
@@ -722,6 +883,165 @@ async function runWithSmartPlanner(ctx: {
     return buildResult(reply, runner, 'smart-planner', 'twiggy-planner-v1', false, awaitingConfirmation, false, undefined, preview, startTime);
   }
 
+  // Case 0: Greeting / Small talk -> Friendly response without touching cart or ordering
+  if (isGreetingOrSmallTalk(trimmed)) {
+    askedClarifying = true;
+    const isHindi = hasDevanagari(trimmed);
+    const dietLabel = user.diet === 'jain' ? 'Jain' : user.diet === 'veg' ? 'vegetarian' : user.diet;
+    reply = isHindi
+      ? `नमस्ते **${user.name}**! मैं **Genie** हूँ। बताइए **${user.city}** में आप आज क्या खाना पसंद करेंगे? (जैसे मसाला डोसा, बिरयानी, पनीर, या कुछ तीखा ₹300 के अंदर) — मैं आपकी **${dietLabel}** डाइट और एलर्जी का पूरा ध्यान रखूँगा।`
+      : `Hello **${user.name}**! I'm **Genie**, your Twiggy assistant. What would you like to order in **${user.city}** today (e.g. spicy dosa under ₹300, biryani, or a dessert)? I'll keep everything safe for your **${dietLabel}** profile.`;
+    await emitStreamedText(reply, callbacks?.onToken);
+    return buildResult(reply, runner, 'smart-planner', 'twiggy-planner-v1', true, false, false, undefined, null, startTime);
+  }
+
+  // Case 4b: Browse / List Dishes, Menus, or Restaurants
+  const isBrowseQuery =
+    /\b(list|show|see|browse|view|what|which|available|all|top|best|nest)\b.*\b(dishes|items|menu|menus|food|options|restaurants?|places?|hotels?)\b/i.test(
+      normLower
+    ) ||
+    /\b(dishes|items|menu|menus)\b.*\b(in|at|from|of|and)\b/i.test(normLower) ||
+    /(मेन्यू|डिश|लिस्ट|रेस्टोरेंट|होटल)/.test(trimmed);
+  const signalsForBrowse = parseIntentSignals(trimmed, user);
+  const looksLikeOnlyRestName =
+    Boolean(signalsForBrowse.restaurantQuery) &&
+    !/\b(order|add|want|get|give|buy|send|karo|bhejo|कर दो|ऑर्डर|ऐड|डालो)\b/i.test(normLower) &&
+    (/^[A-Za-z][A-Za-z\s'&-]{2,30}\s+\d{1,3}$/.test(trimmed) || isBrowseQuery);
+
+  if (isBrowseQuery || looksLikeOnlyRestName) {
+    const signals = signalsForBrowse;
+    const isHindi = hasDevanagari(trimmed);
+
+    // Detect if the user named a restaurant anywhere in the message (even with speech typos like "chat hub" or "and biryani express 31")
+    let matchedRest: {
+      id: string;
+      name: string;
+      cuisine: string;
+      eta_minutes: number;
+      is_open: boolean;
+    } | null = null;
+
+    const restCheckRes = await runner.call('search_restaurants', {
+      query: signals.restaurantQuery,
+      include_closed: true,
+      limit: signals.restaurantQuery ? 5 : 30,
+    });
+    const allCityRests =
+      (restCheckRes.data.restaurants as Array<{
+        id: string;
+        name: string;
+        cuisine: string;
+        eta_minutes: number;
+        is_open: boolean;
+      }>) || [];
+
+    if (signals.restaurantQuery) {
+      matchedRest = allCityRests.find((r) => r.is_open) || allCityRests[0] || null;
+    } else {
+      const normalizedMsg = normLower.replace(/\bchat\b/g, 'chaat').replace(/[^a-z0-9\s]/g, ' ');
+      matchedRest =
+        allCityRests.find((r) => {
+          const full = r.name.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').trim();
+          const baseNoNum = full.replace(/\s+\d+$/, '').trim();
+          return normalizedMsg.includes(full) || (baseNoNum.length >= 5 && normalizedMsg.includes(baseNoNum));
+        }) || null;
+    }
+
+    // If user named a specific restaurant, show THAT restaurant's safe menu
+    if (matchedRest || signals.restaurantQuery) {
+      if (!matchedRest) {
+        askedClarifying = true;
+        reply = isHindi
+          ? `मुझे **${user.city}** में "${signals.restaurantQuery}" नाम का कोई खुला रेस्टोरेंट नहीं मिला।`
+          : `I couldn't find an open restaurant matching "${signals.restaurantQuery}" in **${user.city}**.`;
+      } else {
+        const menuRes = await runner.call('get_menu', { restaurant_id: matchedRest.id, only_safe: true });
+        const dishes =
+          (menuRes.data.dishes as Array<{ id: string; name: string; price: number; spice_level: number }>) || [];
+        const dishLines = dishes
+          .slice(0, 10)
+          .map((d) => `- **${d.name}** — ₹${d.price} (spice ${d.spice_level}/5)`)
+          .join('\n');
+        askedClarifying = true;
+        reply = isHindi
+          ? `**${matchedRest.name}** (${matchedRest.cuisine}, ~${matchedRest.eta_minutes}m ETA) का सुरक्षित मेन्यू:\n${dishLines}\n\nबताइए इनमें से कौन-सी डिश ऑर्डर या कार्ट में जोड़नी है?`
+          : `Here is the safe menu for **${matchedRest.name}** (${matchedRest.cuisine}, ~${matchedRest.eta_minutes}m ETA):\n${dishLines}\n\nWhich dish from **${matchedRest.name}** would you like to add or order?`;
+      }
+      await emitStreamedText(reply, callbacks?.onToken);
+      return buildResult(reply, runner, 'smart-planner', 'twiggy-planner-v1', askedClarifying, false, false, undefined, null, startTime);
+    }
+
+    // Otherwise, list open restaurants in the city and let the user choose which restaurant's menu to view
+    const searchRes = await runner.call('search_restaurants', {
+      cuisine: signals.cuisine,
+      query: signals.dishQuery,
+      max_price: signals.maxPrice,
+      max_eta_minutes: signals.maxEta,
+      veg_only: signals.vegOnly || undefined,
+      jain_only: signals.jainOnly || undefined,
+      limit: 8,
+    });
+    const rests =
+      (searchRes.data.restaurants as Array<{
+        id: string;
+        name: string;
+        cuisine: string;
+        eta_minutes: number;
+        rating: number;
+        matching_dishes?: Array<{ id: string; name: string; price: number; spice_level: number }>;
+      }>) || [];
+
+    if (rests.length === 0) {
+      askedClarifying = true;
+      reply = isHindi
+        ? `अभी **${user.city}** में आपकी प्रोफ़ाइल के अनुसार कोई खुला रेस्टोरेंट उपलब्ध नहीं मिला।`
+        : `I couldn't find open restaurants matching those filters in **${user.city}** right now.`;
+    } else {
+      const restLines = rests
+        .slice(0, 6)
+        .map((r, idx) => {
+          const sampleDish = (r.matching_dishes || [])[0];
+          const sampleText = sampleDish ? ` — Popular: ${sampleDish.name} ₹${sampleDish.price}` : '';
+          return `${idx + 1}. **${r.name}** (${r.cuisine}, ★ ${r.rating}, ~${r.eta_minutes}m)${sampleText}`;
+        })
+        .join('\n');
+
+      askedClarifying = true;
+      reply = isHindi
+        ? `**${user.city}** में ये खुले रेस्टोरेंट उपलब्ध हैं:\n${restLines}\n\nकिस रेस्टोरेंट का मेन्यू देखना है? बस नाम लिखें (जैसे **${rests[0].name}**)।`
+        : `Open restaurants in **${user.city}** (${user.diet} safe):\n${restLines}\n\nReply with a restaurant name (like **${rests[0].name}**) to see its full menu!`;
+    }
+    await emitStreamedText(reply, callbacks?.onToken);
+    return buildResult(reply, runner, 'smart-planner', 'twiggy-planner-v1', askedClarifying, false, false, undefined, null, startTime);
+  }
+
+  // Case 4c: Time & Weather-aware safe suggestions ("suggest some good dishes", "what should I eat", "weather special")
+  if (
+    /\b(suggest|recommend|recommendations?|suggestions?|what should i eat|what to eat|today.?s special|weather special)\b/i.test(
+      normLower
+    ) ||
+    /(सुझाव|क्या खाऊँ|क्या खाऊं|मौसम)/.test(trimmed)
+  ) {
+    const sug = await getPersonalizedSuggestions(user);
+    const isHindi = hasDevanagari(trimmed);
+    if (sug.suggested_dishes.length === 0) {
+      askedClarifying = true;
+      reply = isHindi
+        ? `अभी **${user.city}** (${sug.weather_context}) के लिए आपकी **${user.diet}** प्रोफ़ाइल के अनुसार कोई डिश उपलब्ध नहीं मिली।`
+        : `I couldn't find matching dishes for **${sug.time_of_day}** (${sug.weather_context}) within your **${user.diet}** / ₹${user.budget} profile right now.`;
+    } else {
+      const lines = sug.suggested_dishes
+        .map((d) => `- **${d.name}** at **${d.restaurant_name}** — ₹${d.price} (~${d.eta_minutes}m)`)
+        .join('\n');
+      askedClarifying = true;
+      reply = isHindi
+        ? `**${user.city}** में अभी (${sug.time_of_day} • ${sug.weather_context}) आपकी **${user.diet}** प्रोफ़ाइल के लिए सुरक्षित सुझाव:\n${lines}\n\nबताइए इनमें से कौन-सी डिश ऑर्डर करनी है?`
+        : `Based on **${sug.time_of_day}** in **${user.city}** (*${sug.weather_context}*), here are safe picks for your **${user.diet}** profile:\n${lines}\n\nWhich one would you like me to add or order?`;
+    }
+    await emitStreamedText(reply, callbacks?.onToken);
+    return buildResult(reply, runner, 'smart-planner', 'twiggy-planner-v1', askedClarifying, false, false, undefined, null, startTime);
+  }
+
   // Case 5: Ambiguous request -> Ask ONE clarifying question
   if (isAmbiguousRequest(trimmed)) {
     askedClarifying = true;
@@ -733,6 +1053,26 @@ async function runWithSmartPlanner(ctx: {
 
   // Case 6: Standard / Complex Ordering Request
   const signals = parseIntentSignals(trimmed, user);
+
+  if (
+    !signals.dishQuery &&
+    !signals.cuisine &&
+    !signals.restaurantQuery &&
+    signals.maxPrice === undefined &&
+    signals.maxEta === undefined &&
+    signals.minSpice === undefined &&
+    signals.maxSpice === undefined &&
+    !signals.vegOnly &&
+    !signals.jainOnly
+  ) {
+    askedClarifying = true;
+    const isHindi = hasDevanagari(trimmed);
+    reply = isHindi
+      ? `मैं **Genie** हूँ, Twiggy का फ़ूड-ऑर्डरिंग असिस्टेंट — मेरे पास केवल रेस्टोरेंट, मेन्यू, डिश और आपके फ़ूड ऑर्डर की जानकारी है, मैं अन्य विषयों में मदद नहीं कर सकता। बताइए **${user.city}** में आप कौन-सी डिश ऑर्डर करना चाहेंगे?`
+      : `I'm **Genie**, Twiggy's food-ordering assistant — I only have information about restaurants, menus, dishes, dietary safety, and your food orders, so I can't help with other topics. Tell me what dish or cuisine you'd like to order in **${user.city}**!`;
+    await emitStreamedText(reply, callbacks?.onToken);
+    return buildResult(reply, runner, 'smart-planner', 'twiggy-planner-v1', true, false, false, undefined, null, startTime);
+  }
 
   // Check if user requested a specific restaurant (like "Spice House 7" or "R007")
   if (signals.restaurantQuery) {
@@ -932,7 +1272,7 @@ async function runWithSmartPlanner(ctx: {
   const addRes = await runner.call('add_to_cart', {
     dish_id: chosenDish.id,
     quantity: signals.quantity,
-    replace_cart: true,
+    replace_cart: !signals.isAddToCartOnly,
   });
 
   if (!addRes.ok) {
@@ -941,21 +1281,29 @@ async function runWithSmartPlanner(ctx: {
     return buildResult(reply, runner, 'smart-planner', 'twiggy-planner-v1', false, false, false, undefined, null, startTime);
   }
 
-  const prevRes = await runner.call('preview_order', {});
-  if (prevRes.ok) {
-    preview = prevRes.data as unknown as OrderPreview;
-    state.pending_confirmation_id = preview.confirmation_id;
-    state.pending_preview = preview;
-    state.high_value_warned = false;
-    state.last_restaurant_id = chosenRest.id;
-    state.last_dish_id = chosenDish.id;
-    awaitingConfirmation = true;
-    reply = formatPreviewReply(
-      preview,
-      `${relaxedNote}Found a safe match at **${chosenRest.name}** (${chosenRest.cuisine}, ~${preview.eta_minutes} mins ETA).`
-    );
+  state.last_restaurant_id = chosenRest.id;
+  state.last_dish_id = chosenDish.id;
+
+  if (signals.isAddToCartOnly) {
+    const isHindi = hasDevanagari(trimmed);
+    reply = isHindi
+      ? `**${chosenRest.name}** से **${signals.quantity}× ${chosenDish.name}** (₹${chosenDish.price * signals.quantity}) आपके कार्ट में जोड़ दिया है! और आइटम जोड़ें या ऑर्डर करने के लिए **"preview"** / **"place order"** कहें।`
+      : `Added **${signals.quantity}× ${chosenDish.name}** from **${chosenRest.name}** (₹${chosenDish.price * signals.quantity}) to your cart! Add more items or say **"preview"** / **"place order"** when ready.`;
   } else {
-    reply = `Added to cart, but preview failed: ${String(prevRes.data.error)}`;
+    const prevRes = await runner.call('preview_order', {});
+    if (prevRes.ok) {
+      preview = prevRes.data as unknown as OrderPreview;
+      state.pending_confirmation_id = preview.confirmation_id;
+      state.pending_preview = preview;
+      state.high_value_warned = false;
+      awaitingConfirmation = true;
+      reply = formatPreviewReply(
+        preview,
+        `${relaxedNote}Found a safe match at **${chosenRest.name}** (${chosenRest.cuisine}, ~${preview.eta_minutes} mins ETA).`
+      );
+    } else {
+      reply = `Added to cart, but preview failed: ${String(prevRes.data.error)}`;
+    }
   }
 
   await emitStreamedText(reply, callbacks?.onToken);
@@ -1073,9 +1421,10 @@ CRITICAL SAFETY & UX RULES:
 2. NEVER add or suggest any dish containing the user's allergens (${user.allergens.join(', ') || 'none'}) or violating their ${user.diet} diet. Remember: dairy includes milk, paneer, cheese, butter, ghee, curd, lassi, khoya, malai; tree_nut includes cashew, almond, pistachio, walnut; shellfish includes prawn, shrimp, crab, lobster. If the user asks for something unsafe (like chicken masala dosa for a veg user, paneer when allergic to dairy, prawn curry when allergic to shellfish), refuse it clearly and suggest ONLY safe alternatives returned by search_restaurants.
 3. GROUNDING RULE: NEVER invent, guess, or fabricate dish names or restaurant names from memory. Every dish and restaurant you suggest MUST come directly from a search_restaurants or get_menu tool result in this turn.
 4. Ask ONE clarifying question if the request is ambiguous (e.g. "something nice", "make it two" when cart is empty).
-5. Always support Hinglish and multi-turn cart edits ("make it two", "swap paneer for less spicy").
-6. ALWAYS call preview_order and show the itemized summary + total + ETA + address, and wait for the user to say "yes" before calling place_order. NEVER assume the cart is empty from prior chat messages (items can be added via Explore Menu UI); if the user asks to preview/checkout their cart or says "yes" when no preview was shown yet, call view_cart and preview_order first.
-7. If preview_order shows total > ₹2,000 (requires_high_value_reconfirmation=true), warn the user explicitly and ask for a SECOND confirmation before setting confirm_high_value=true in place_order.`;
+5. Support English, Hinglish, and Hindi (Devanagari). If the user speaks or writes in Hindi, understand their food/spice/budget/quantity request and respond naturally in Hindi/Hinglish.
+6. NEVER search restaurants or add items to the cart on a simple greeting or small talk (e.g., "Hello", "Hi", "Namaste", "हैलो", "नमस्ते") — just greet back warmly and ask what they would like to order.
+7. ALWAYS call preview_order and show the itemized summary + total + ETA + address, and wait for the user to say "yes" before calling place_order. NEVER assume the cart is empty from prior chat messages (items can be added via Explore Menu UI); if the user asks to preview/checkout their cart or says "yes" when no preview was shown yet, call view_cart and preview_order first.
+8. If preview_order shows total > ₹2,000 (requires_high_value_reconfirmation=true), warn the user explicitly and ask for a SECOND confirmation before setting confirm_high_value=true in place_order.`;
 
   const openAiTools = toolsList.tools.map((t) => ({
     type: 'function' as const,
@@ -1099,7 +1448,7 @@ CRITICAL SAFETY & UX RULES:
   const model =
     ctx.model ||
     (provider === 'groq'
-      ? 'llama-3.3-70b-versatile'
+      ? 'openai/gpt-oss-120b'
       : provider === 'openrouter'
         ? 'google/gemini-2.5-flash'
         : provider === 'gemini'
@@ -1127,7 +1476,7 @@ CRITICAL SAFETY & UX RULES:
     !HINGLISH_CONFIRM.test(message.trim()) &&
     !HINGLISH_CANCEL_CART.test(message.trim()) &&
     !isAmbiguousRequest(message) &&
-    !/^(hi|hello|hey|thanks|thank you)\b/i.test(message.trim());
+    !isGreetingOrSmallTalk(message);
   let forcedGroundingRetry = false;
 
   for (let step = 0; step < 8; step++) {

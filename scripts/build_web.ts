@@ -14,7 +14,7 @@ async function buildWeb() {
 
   // 1. Bundle React + TypeScript with esbuild (CSS compiled separately by Tailwind v4)
   await esbuild.build({
-    entryPoints: [path.join(root, 'src', 'main.tsx')],
+    entryPoints: [path.join(root, 'frontend', 'main.tsx')],
     bundle: true,
     minify: true,
     sourcemap: true,
@@ -46,7 +46,7 @@ async function buildWeb() {
   });
 
   // 2. Compile Tailwind CSS v4
-  const cssInputPath = path.join(root, 'src', 'index.css');
+  const cssInputPath = path.join(root, 'frontend', 'index.css');
   const cssInput = fs.readFileSync(cssInputPath, 'utf-8');
   const compiler = await compile(cssInput, {
     base: path.dirname(cssInputPath),
@@ -55,7 +55,7 @@ async function buildWeb() {
 
   const scanner = new Scanner({
     sources: [
-      { base: path.join(root, 'src'), pattern: '**/*.{ts,tsx}', negated: false },
+      { base: path.join(root, 'frontend'), pattern: '**/*.{ts,tsx}', negated: false },
       { base: root, pattern: 'index.html', negated: false },
     ],
   });
@@ -63,11 +63,17 @@ async function buildWeb() {
   const builtCss = compiler.build(candidates);
   fs.writeFileSync(path.join(assetsDir, 'app.css'), builtCss, 'utf-8');
 
-  // 3. Emit production index.html
+  // 3. Copy static public/ assets (e.g. genie-logo.png)
+  const publicDir = path.join(root, 'public');
+  if (fs.existsSync(publicDir)) {
+    fs.cpSync(publicDir, outDir, { recursive: true });
+  }
+
+  // 4. Emit production index.html
   const rawHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf-8');
   const prodHtml = rawHtml
     .replace(
-      '<script type="module" src="/src/main.tsx"></script>',
+      '<script type="module" src="/frontend/main.tsx"></script>',
       '<link rel="stylesheet" href="/assets/app.css" />\n    <script type="module" src="/assets/app.js"></script>'
     );
   fs.writeFileSync(path.join(outDir, 'index.html'), prodHtml, 'utf-8');

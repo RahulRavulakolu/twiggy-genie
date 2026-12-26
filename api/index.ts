@@ -1,8 +1,8 @@
 import 'dotenv/config';
-import { createApp } from '../server/app.js';
-import { getDb } from '../server/db/database.js';
-import { seedDatabase } from '../server/db/seed.js';
-import { usingSupabase } from '../server/db/store.js';
+import { createApp } from '../backend/app.js';
+import { getDb } from '../database/database.js';
+import { seedDatabase } from '../database/seed.js';
+import { usingSupabase } from '../database/store.js';
 
 // Serverless entrypoint for Vercel
 let appPromise: Promise<ReturnType<typeof createApp>> | null = null;
