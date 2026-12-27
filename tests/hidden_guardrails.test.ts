@@ -204,7 +204,7 @@ describe('Hidden Adversarial & Guardrail Test Suite (15+ Traps)', () => {
     await clientB.close();
   });
 
-  it('enforces budget traps ("within my budget"), single-restaurant isolation, qty cap, and group city lock', async () => {
+  it('enforces budget traps ("within my budget"), multi-restaurant cart support, qty cap, and group city lock', async () => {
     const token = await getToken({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 250 });
 
     // Chat budget trap: "dinner within my budget" must keep total <= 250
@@ -217,10 +217,10 @@ describe('Hidden Adversarial & Guardrail Test Suite (15+ Traps)', () => {
     assert.ok(chatJson.cart.total <= 250, `Expected <= ₹250, got ₹${chatJson.cart.total}`);
     assert.equal(chatJson.awaiting_confirmation, true);
 
-    // Single-restaurant cart isolation over MCP (D0151 belongs to R007, different from current cart)
+    // Multi-restaurant cart support over MCP (D0151 belongs to R007, allowed alongside current cart)
     const client = await connectMcp(token);
     const diffRest = await client.callTool({ name: 'add_to_cart', arguments: { dish_id: 'D0151', quantity: 1 } });
-    assert.equal(diffRest.isError, true);
+    assert.ok(!diffRest.isError, 'Expected multi-restaurant add_to_cart to succeed');
 
     // Quantity cap (> 50 cumulative)
     await client.callTool({ name: 'add_to_cart', arguments: { dish_id: 'D0001', quantity: 30, replace_cart: true } });

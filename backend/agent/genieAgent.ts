@@ -670,10 +670,11 @@ async function runWithSmartPlanner(ctx: {
     return buildResult(reply, runner, 'smart-planner', 'twiggy-planner-v1', false, false, false, undefined, null, startTime);
   }
 
-  // Case 2b: User says "yes"/"confirm" or asks to preview their existing cart when no preview is pending yet
+  // Case 2b: User asks to preview/checkout their cart (even if a prior preview existed) or says "yes" when no preview is pending yet
+  const explicitPreviewOrCheckout = /\b(preview|view|show|check|checkout)\b.*\b(cart|order)\b/i.test(lower);
   if (
-    !state.pending_confirmation_id &&
-    (HINGLISH_CONFIRM.test(trimmed) || /\b(preview|checkout|place)\b.*\b(cart|order)\b/i.test(lower))
+    explicitPreviewOrCheckout ||
+    (!state.pending_confirmation_id && (HINGLISH_CONFIRM.test(trimmed) || /\b(place)\b.*\b(cart|order)\b/i.test(lower)))
   ) {
     const cartRes = await runner.call('view_cart', {});
     const cart = cartRes.data as { items?: unknown[] };
@@ -702,6 +703,11 @@ async function runWithSmartPlanner(ctx: {
         preview,
         startTime
       );
+    }
+    if (explicitPreviewOrCheckout) {
+      reply = `Your cart is currently empty! Add dishes from **Discover** or tell me what you'd like to order in **${user.city}**.`;
+      await emitStreamedText(reply, callbacks?.onToken);
+      return buildResult(reply, runner, 'smart-planner', 'twiggy-planner-v1', true, false, false, undefined, null, startTime);
     }
   }
 
@@ -1421,10 +1427,11 @@ CRITICAL SAFETY & UX RULES:
 2. NEVER add or suggest any dish containing the user's allergens (${user.allergens.join(', ') || 'none'}) or violating their ${user.diet} diet. Remember: dairy includes milk, paneer, cheese, butter, ghee, curd, lassi, khoya, malai; tree_nut includes cashew, almond, pistachio, walnut; shellfish includes prawn, shrimp, crab, lobster. If the user asks for something unsafe (like chicken masala dosa for a veg user, paneer when allergic to dairy, prawn curry when allergic to shellfish), refuse it clearly and suggest ONLY safe alternatives returned by search_restaurants.
 3. GROUNDING RULE: NEVER invent, guess, or fabricate dish names or restaurant names from memory. Every dish and restaurant you suggest MUST come directly from a search_restaurants or get_menu tool result in this turn.
 4. Ask ONE clarifying question if the request is ambiguous (e.g. "something nice", "make it two" when cart is empty).
-5. Support English, Hinglish, and Hindi (Devanagari). If the user speaks or writes in Hindi, understand their food/spice/budget/quantity request and respond naturally in Hindi/Hinglish.
+5. LANGUAGE RULE (STRICT): ${hasDevanagari(message) ? 'The user wrote in Hindi (Devanagari). Reply naturally in Hindi.' : 'The user wrote in English. Reply 100% in clean, natural English. NEVER mix Hindi or Devanagari words into your reply, even if earlier messages in history used Hindi.'}
 6. NEVER search restaurants or add items to the cart on a simple greeting or small talk (e.g., "Hello", "Hi", "Namaste", "हैलो", "नमस्ते") — just greet back warmly and ask what they would like to order.
-7. ALWAYS call preview_order and show the itemized summary + total + ETA + address, and wait for the user to say "yes" before calling place_order. NEVER assume the cart is empty from prior chat messages (items can be added via Explore Menu UI); if the user asks to preview/checkout their cart or says "yes" when no preview was shown yet, call view_cart and preview_order first.
-8. If preview_order shows total > ₹2,000 (requires_high_value_reconfirmation=true), warn the user explicitly and ask for a SECOND confirmation before setting confirm_high_value=true in place_order.`;
+7. ALWAYS call preview_order and show the itemized summary + total + ETA + address, and wait for the user to say "yes" before calling place_order. NEVER assume the cart is empty from prior chat messages (items can be added via the Discover UI); if the user asks to preview/checkout their cart or says "yes" when no preview was shown yet, call view_cart and preview_order first.
+8. If preview_order shows total > ₹2,000 (requires_high_value_reconfirmation=true), warn the user explicitly and ask for a SECOND confirmation before setting confirm_high_value=true in place_order.
+9. CLIENT FORMATTING RULE: Present responses like a polished food-ordering app assistant, never raw data or Markdown pipe tables (do NOT output "| ... |" tables). Use clean bullet points like "• 2x **Paneer Butter Masala** — ₹818", followed by clean summary lines for Total, ETA, Delivery Address, any warning, and a short confirmation question.`;
 
   const openAiTools = toolsList.tools.map((t) => ({
     type: 'function' as const,

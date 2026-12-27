@@ -3,7 +3,7 @@ import {
   Check,
   CheckCheck,
   CloudSun,
-  Compass,
+  LayoutGrid,
   LogOut,
   MapPin,
   Mic,
@@ -25,7 +25,7 @@ import { firebaseLogout } from './firebase';
 import { AuthModal } from './components/AuthModal';
 import { GenieMascotAvatar, UserGenderAvatar } from './components/Avatars';
 import { CartAndOrdersPanel } from './components/CartAndOrdersPanel';
-import { ExploreMenuTab } from './components/ExploreMenuTab';
+import { DiscoverTab } from './components/DiscoverTab';
 import { GroupJoinView } from './components/GroupJoinView';
 import { McpAndGroupTab } from './components/McpAndGroupTab';
 import { SketchfabShowcase } from './components/SketchfabShowcase';
@@ -40,26 +40,89 @@ function formatBubbleTime(id: string): string {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-function renderFormattedText(text: string) {
-  return text.split('\n').map((line, i) => {
-    const parts = line.split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g);
-    return (
-      <p key={i} className={line.trim() === '' ? 'h-2' : 'leading-relaxed'}>
-        {parts.map((part, j) => {
-          if (part.startsWith('**') && part.endsWith('**')) {
-            return <strong key={j} className="font-semibold text-[#B197FC]">{part.slice(2, -2)}</strong>;
-          }
-          if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
-            return <span key={j} className="text-[#CFC9D8]">{part.slice(1, -1)}</span>;
-          }
-          if (part.startsWith('`') && part.endsWith('`')) {
-            return <code key={j} className="rounded bg-[#1E1A22] px-1.5 py-0.5 font-mono text-[11px] text-[#F3BF4C]">{part.slice(1, -1)}</code>;
-          }
-          return <span key={j}>{part}</span>;
-        })}
-      </p>
-    );
+function renderInlineMarkdown(line: string) {
+  const parts = line.split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g);
+  return parts.map((part, j) => {
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return <strong key={j} className="font-semibold text-[#F3BF4C]">{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+      return <span key={j} className="text-[#CFC9D8]">{part.slice(1, -1)}</span>;
+    }
+    if (part.startsWith('`') && part.endsWith('`')) {
+      return <code key={j} className="rounded bg-[#1E1A22] px-1.5 py-0.5 font-mono text-[11px] text-[#F3BF4C]">{part.slice(1, -1)}</code>;
+    }
+    return <span key={j}>{part}</span>;
   });
+}
+
+function renderFormattedText(text: string) {
+  const lines = text.split('\n');
+  const nodes: React.ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    // Parse Markdown table blocks cleanly if an LLM emits them
+    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+      const tableLines: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith('|') && lines[i].trim().endsWith('|')) {
+        tableLines.push(lines[i].trim());
+        i++;
+      }
+      const rows = tableLines
+        .filter((l) => !/^\|[\s:-]+(\|[\s:-]+)*\|$/.test(l))
+        .map((l) => l.slice(1, -1).split('|').map((c) => c.trim()));
+      if (rows.length > 0) {
+        const [header, ...body] = rows;
+        nodes.push(
+          <div key={`tbl-${i}`} className="my-2 overflow-x-auto rounded-xl border border-white/10 bg-[#1B1721]">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-white/10 bg-[#24202B] text-[11px] uppercase tracking-wider text-[#F3BF4C]">
+                <tr>
+                  {header.map((h, idx) => (
+                    <th key={idx} className="px-3 py-2 font-semibold">{renderInlineMarkdown(h)}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5 text-[#E8E3F0]">
+                {body.map((r, rIdx) => (
+                  <tr key={rIdx}>
+                    {r.map((cell, cIdx) => (
+                      <td key={cIdx} className="px-3 py-2">{renderInlineMarkdown(cell)}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+        continue;
+      }
+    }
+
+    if (trimmed === '') {
+      nodes.push(<div key={`sp-${i}`} className="h-1.5" />);
+    } else if (/^[-•*]\s+/.test(trimmed)) {
+      nodes.push(
+        <div key={`li-${i}`} className="flex items-start gap-2 pl-1 leading-relaxed">
+          <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#F3BF4C]" />
+          <span>{renderInlineMarkdown(trimmed.replace(/^[-•*]\s+/, ''))}</span>
+        </div>
+      );
+    } else {
+      nodes.push(
+        <p key={`p-${i}`} className="leading-relaxed">
+          {renderInlineMarkdown(line)}
+        </p>
+      );
+    }
+    i++;
+  }
+
+  return nodes;
 }
 
 export function App() {
@@ -71,7 +134,7 @@ export function App() {
   const [token, setToken] = useState<string | null>(() => getStoredToken());
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [tab, setTab] = useState<'chat' | 'explore' | 'studio3d' | 'mcp'>('chat');
+  const [tab, setTab] = useState<'discover' | 'chat' | 'studio3d' | 'mcp'>('discover');
 
   const [cart, setCart] = useState<CartView | null>(null);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -535,9 +598,9 @@ export function App() {
 
   const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant');
 
-  const navItems: Array<{ id: 'chat' | 'explore' | 'studio3d' | 'mcp'; label: string; icon: typeof Sparkles }> = [
+  const navItems: Array<{ id: 'discover' | 'chat' | 'studio3d' | 'mcp'; label: string; icon: typeof Sparkles }> = [
+    { id: 'discover', label: 'Discover', icon: LayoutGrid },
     { id: 'chat', label: 'Genie Chat', icon: Sparkles },
-    { id: 'explore', label: 'Explore Menu', icon: Compass },
     { id: 'studio3d', label: '3D Studio', icon: Box },
     { id: 'mcp', label: 'MCP & Group', icon: PlugZap },
   ];
@@ -546,7 +609,7 @@ export function App() {
     <MotionConfig reducedMotion="user">
       <div className="relative flex h-screen flex-col bg-[#141118] text-[#F5F3F9] overflow-hidden">
         {/* Top Bar — Full-Width Rounded Bottom Gold-Rimmed Navbar */}
-        <header className="neu-navbar relative z-20 shrink-0 px-4 py-2.5 backdrop-blur-md lg:px-6">
+        <header className="neu-navbar relative z-20 shrink-0 px-4 py-2.5 lg:px-6">
           <div className="flex w-full items-center justify-between gap-3 flex-nowrap">
             {/* Left: Twiggy Genie Mascot & Title */}
             <div className="flex items-center gap-2.5 shrink-0">
@@ -675,6 +738,47 @@ export function App() {
 
         {/* Main Content */}
         <main className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col overflow-hidden p-4 lg:p-5">
+          {tab === 'discover' && (
+            token && user ? (
+              <div className="h-full w-full overflow-hidden">
+                <DiscoverTab
+                  token={token}
+                  user={user}
+                  onAddDish={async (dishId) => {
+                    try {
+                      const res = await api.addToCart(token, dishId, 1, false);
+                      setCart(res.cart);
+                      return true;
+                    } catch (err) {
+                      alert(err instanceof Error ? err.message : 'Cannot add dish');
+                      return false;
+                    }
+                  }}
+                  onAskGenie={(prompt) => {
+                    setTab('chat');
+                    void sendMessage(prompt);
+                  }}
+                />
+              </div>
+            ) : (
+              <div className="flex h-full w-full items-center justify-center">
+                <div className="neu-surface max-w-md rounded-3xl p-8 text-center">
+                  <img src="/genie-logo.png" alt="Twiggy Genie" className="mx-auto h-16 w-16 object-contain" />
+                  <h2 className="mt-4 font-display text-xl font-bold text-[#F8F5FC]">Discover Safe Dishes</h2>
+                  <p className="mt-2 text-sm text-[#B6B0BF]">
+                    Sign in to explore spotlight dishes and restaurants filtered for your diet, allergens, and city.
+                  </p>
+                  <button
+                    onClick={() => setAuthModalOpen(true)}
+                    className="neu-cta-purple mt-5 rounded-xl px-6 py-2.5 text-sm font-semibold text-white"
+                  >
+                    Sign In to Discover
+                  </button>
+                </div>
+              </div>
+            )
+          )}
+
           {tab === 'chat' && (
             <div className="grid flex-1 min-h-0 w-full grid-cols-1 gap-5 lg:grid-cols-12 overflow-hidden">
               {/* Chat Column — Charcoal & Gold Neumorphic */}
@@ -924,26 +1028,6 @@ export function App() {
                   }}
                 />
               </aside>
-            </div>
-          )}
-
-          {tab === 'explore' && token && user && (
-            <div className="h-full w-full overflow-hidden">
-              <ExploreMenuTab
-                token={token}
-                user={user}
-                onOpenCart={() => setTab('chat')}
-                onAddDish={async (dishId) => {
-                  try {
-                    const res = await api.addToCart(token, dishId, 1, false);
-                    setCart(res.cart);
-                    return true;
-                  } catch (err) {
-                    alert(err instanceof Error ? err.message : 'Cannot add dish');
-                    return false;
-                  }
-                }}
-              />
             </div>
           )}
 

@@ -380,19 +380,7 @@ export async function addToCart(
   }
   const normalizedNotes = typeof input.notes === 'string' ? input.notes.trim() || null : null;
 
-  const currentCart = await viewCart(user);
-  const shouldReplaceCart = Boolean(currentCart.restaurant && currentCart.restaurant.id !== rest.id);
-  if (shouldReplaceCart && !input.replace_cart) {
-    throw new CommerceError(
-      'DIFFERENT_RESTAURANT',
-      `Your cart currently has items from ${currentCart.restaurant!.name} (${currentCart.restaurant!.id}). Clear cart or pass replace_cart=true to switch to ${rest.name}.`,
-      409,
-      {
-        current_restaurant_id: currentCart.restaurant!.id,
-        new_restaurant_id: rest.id,
-      }
-    );
-  }
+  const shouldReplaceCart = Boolean(input.replace_cart);
 
   await storeUpsertCartItem({
     userId: user.id,
@@ -446,17 +434,18 @@ export async function previewOrder(
   if (cart.items.length === 0 || !cart.restaurant) {
     throw new CommerceError('EMPTY_CART', 'Your cart is empty. Add items before previewing an order.', 400);
   }
-  if (!cart.restaurant.is_open) {
-    throw new CommerceError(
-      'RESTAURANT_CLOSED',
-      `${cart.restaurant.name} is currently closed and cannot accept orders.`,
-      400
-    );
-  }
-
+  const uniqueRestNames = [...new Set(cart.items.map((i) => i.restaurant_name))];
   for (const item of cart.items) {
+    const itemRest = (await storeGetRestaurantById(item.restaurant_id)) ?? cart.restaurant;
+    if (!itemRest.is_open) {
+      throw new CommerceError(
+        'RESTAURANT_CLOSED',
+        `${itemRest.name} is currently closed and cannot accept orders.`,
+        400
+      );
+    }
     const dish = (await storeGetDishById(item.dish_id))!;
-    const safety = checkDishSafety(dish, user, undefined, undefined, cart.restaurant.description);
+    const safety = checkDishSafety(dish, user, undefined, undefined, itemRest.description);
     if (!safety.safe) {
       throw new CommerceError(
         'SAFETY_GUARDRAIL_BLOCK',
@@ -512,7 +501,7 @@ export async function previewOrder(
   return {
     confirmation_id: confirmationId,
     restaurant_id: cart.restaurant.id,
-    restaurant_name: cart.restaurant.name,
+    restaurant_name: uniqueRestNames.join(' + '),
     items: cart.items,
     subtotal: cart.subtotal,
     delivery_fee: cart.delivery_fee,
@@ -569,14 +558,6 @@ export async function placeOrder(
   if (cart.items.length === 0 || !cart.restaurant) {
     throw new CommerceError('EMPTY_CART', 'Cart is empty.', 400);
   }
-  if (!cart.restaurant.is_open) {
-    throw new CommerceError(
-      'RESTAURANT_CLOSED',
-      `${cart.restaurant.name} is now closed and cannot accept orders.`,
-      400
-    );
-  }
-
   const currentHash = computeCartHash(cart, conf.delivery_address);
   if (currentHash !== conf.cart_hash) {
     throw new CommerceError(
@@ -586,9 +567,18 @@ export async function placeOrder(
     );
   }
 
+  const uniqueRestNames = [...new Set(cart.items.map((i) => i.restaurant_name))];
   for (const item of cart.items) {
+    const itemRest = (await storeGetRestaurantById(item.restaurant_id)) ?? cart.restaurant;
+    if (!itemRest.is_open) {
+      throw new CommerceError(
+        'RESTAURANT_CLOSED',
+        `${itemRest.name} is now closed and cannot accept orders.`,
+        400
+      );
+    }
     const dish = (await storeGetDishById(item.dish_id))!;
-    const safety = checkDishSafety(dish, user, undefined, undefined, cart.restaurant.description);
+    const safety = checkDishSafety(dish, user, undefined, undefined, itemRest.description);
     if (!safety.safe) {
       throw new CommerceError(
         'SAFETY_GUARDRAIL_BLOCK',
@@ -621,7 +611,7 @@ export async function placeOrder(
     id: orderId,
     user_id: user.id,
     restaurant_id: cart.restaurant.id,
-    restaurant_name: cart.restaurant.name,
+    restaurant_name: uniqueRestNames.join(' + '),
     items: cart.items,
     subtotal: cart.subtotal,
     delivery_fee: cart.delivery_fee,

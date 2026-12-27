@@ -65,7 +65,7 @@ export function CartAndOrdersPanel(props: {
           <div className="py-7 text-center">
             <p className="text-sm font-medium text-[#D6D0DF]">Nothing in your cart yet</p>
             <p className="mt-1 text-xs text-[#9B93A6]">
-              Ask Genie, use the Craving Form, or add dishes from Explore Menu.
+              Ask Genie, use the Craving Form, or add dishes from Discover.
             </p>
           </div>
         ) : (
@@ -231,29 +231,74 @@ export function CartAndOrdersPanel(props: {
                     )}
                   </div>
 
-                  {!isCancelled && (
-                    <div className="mt-3 grid grid-cols-5 gap-1">
-                      {STATUS_STEPS.map((st, idx) => {
-                        const done = idx <= stepIdx;
-                        return (
-                          <div key={st.key} className="flex flex-col items-center text-center">
-                            <div
-                              className={`h-1.5 w-full rounded-full transition-all duration-300 ${
-                                done ? 'bg-gradient-to-r from-[#6D4AFF] to-[#F3BF4C]' : 'bg-white/10'
-                              }`}
-                            />
-                            <span
-                              className={`mt-1 text-[9px] leading-tight ${
-                                done ? 'font-semibold text-[#F4F1F8]' : 'text-[#8F879C]'
-                              }`}
+                  {!isCancelled && (() => {
+                    const progressMap = [12, 35, 58, 82, 100];
+                    const progressPct = progressMap[Math.max(0, Math.min(stepIdx, 4))] ?? 12;
+                    const isDelivered = order.status === 'DELIVERED';
+                    return (
+                      <div className="mt-14 space-y-2">
+                        {/* Road Track + Moving Realistic Delivery Rider Above the Line */}
+                        <div className="relative h-2 w-full rounded-full bg-white/10">
+                          {/* Animated Gradient Progress Line */}
+                          <motion.div
+                            initial={false}
+                            animate={{ width: `${progressPct}%` }}
+                            transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
+                            className="relative h-full overflow-hidden rounded-full bg-gradient-to-r from-[#7138F5] via-[#B197FC] to-[#F3BF4C] shadow-[0_0_10px_rgba(243,191,76,0.55)]"
+                          >
+                            {!isDelivered && (
+                              <motion.span
+                                aria-hidden="true"
+                                animate={{ x: ['-100%', '200%'] }}
+                                transition={{ repeat: Infinity, duration: 1.6, ease: 'linear' }}
+                                className="absolute inset-y-0 left-0 w-1/3 rounded-full bg-gradient-to-r from-transparent via-white/50 to-transparent"
+                              />
+                            )}
+                          </motion.div>
+
+                          {/* Realistic 3D-Framed Delivery Rider — strictly ABOVE the line and clamped inside bar bounds */}
+                          <motion.div
+                            initial={false}
+                            animate={{
+                              left: `clamp(0px, calc(${progressPct}% - 26px), calc(100% - 52px))`,
+                            }}
+                            transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
+                            className="pointer-events-none absolute bottom-full mb-1 z-10 flex items-end"
+                          >
+                            <motion.div
+                              animate={{ y: isDelivered ? 0 : [0, -2, 0] }}
+                              transition={{ repeat: isDelivered ? 0 : Infinity, duration: 0.48, ease: 'easeInOut' }}
+                              className="rounded-2xl border border-[#F3BF4C]/75 bg-gradient-to-b from-[#332C3E] via-[#241F2C] to-[#17131D] p-1 shadow-[0_6px_14px_rgba(0,0,0,0.88),0_0_12px_rgba(243,191,76,0.32),inset_0_1px_1px_rgba(255,255,255,0.22)]"
                             >
-                              {st.label}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                              <img
+                                src="/delivery-rider.png"
+                                alt="Delivery rider"
+                                className="h-9 w-11 object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.75)]"
+                              />
+                            </motion.div>
+                          </motion.div>
+                        </div>
+
+                        {/* Stage Labels */}
+                        <div className="grid grid-cols-5 gap-1">
+                          {STATUS_STEPS.map((st, idx) => {
+                            const done = idx <= stepIdx;
+                            return (
+                              <div key={st.key} className="flex flex-col items-center text-center">
+                                <span
+                                  className={`text-[9px] leading-tight ${
+                                    done ? 'font-semibold text-[#F4F1F8]' : 'text-[#8F879C]'
+                                  }`}
+                                >
+                                  {st.label}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   <div className="mt-2 flex items-center justify-between text-[11px] text-[#B6B0BF]">
                     <span className="flex items-center gap-1">

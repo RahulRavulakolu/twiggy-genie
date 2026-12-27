@@ -21,7 +21,6 @@
       radial-gradient(ellipse 42% 30% at 14% 18%, rgba(243, 191, 76, 0.14), transparent 65%),
       radial-gradient(ellipse 35% 28% at 90% 85%, rgba(243, 191, 76, 0.11), transparent 65%),
       radial-gradient(ellipse 45% 35% at 50% 0%, rgba(109, 74, 255, 0.12), transparent 65%);
-    background-attachment: fixed;
   }
 
   h1, h2, h3, .font-display {
